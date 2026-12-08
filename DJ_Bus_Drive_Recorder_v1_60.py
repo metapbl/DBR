@@ -2954,7 +2954,7 @@ class DJBusRecorder(QMainWindow):
         ha = Alignment(horizontal='center', vertical='center')
         cw = {
             "데이터시각": lambda b: b + 1,
-            "운행시작/종료": lambda b: b + 7,
+            "운행시작/종료": lambda b: 18,   # 분석기 결과 파일과 같은 폭 ("운행시작 (n회)" 표시 공간)
             "정류소이름(번호)": lambda b: b + 15,
             "노선": lambda b: b + 8
         }
