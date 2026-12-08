@@ -95,7 +95,6 @@
 #      ├─ 【6-24】 _on_toggle()            기록 시작/중지 토글 (예약·이전기록 팝업 포함)
 #      ├─ 【6-25】 _on_source_sheet_toggle(checked)  엑셀 출처 표시 시트 추가 토글
 #      ├─ 【6-26】 _on_autostart_toggle(checked)     실행 즉시 자동 기록시작 토글
-#      ├─ 【6-27】 _on_debug_log_toggle(checked)     디버그 로그 활성화 토글
 #      ├─ 【6-28】 _auto_start_record()    실행 즉시 자동 기록시작 옵션 적용
 #      ├─ 【6-29】 _start_monitoring()     모니터링 시작 (중복 실행 가드 포함)
 #      ├─ 【6-30】 _clear_recorded_data()  기록창·recorded_data 초기화
@@ -256,7 +255,7 @@ except ImportError:
 # 【2-1】 프로그램 버전 상수 (APP_VERSION)
 # ══════════════════════════════════════════════════════════
 APP_NAME = "대진여객 버스 운행기록 수집 프로그램"
-APP_VERSION = "1.58"
+APP_VERSION = "1.59"
 APP_TITLE = f"{APP_NAME} v{APP_VERSION}"
 
 # 엑셀 "출처 및 수집방법" 시트 생성 기본값 (실제 on/off는 [옵션] 메뉴 / DJ_Bus_Config.ini 로 관리)
@@ -270,8 +269,6 @@ _SRC_SHEET_NAME = "출처 및 수집방법"
 #   프로그램 내부 스위치 대신 [옵션] 메뉴(GUI)로 조정하고,
 #   설정값은 문자열 on/off 로 ini에 저장한다(과거 true/false 허용).
 # ══════════════════════════════════════════════════════════
-_CFG_FILE_NAME = "DJ_Bus_Config.ini"
-
 
 def _ini_str_to_bool(s):
     """ini의 on/off 문자열 → bool. 과거 true/false/1/0/yes/no 도 허용."""
@@ -283,32 +280,6 @@ def _bool_to_ini(v):
     return "on" if v else "off"
 
 
-def _read_ini_options(base_dir=None):
-    """DJ_Bus_Config.ini [options] 섹션을 읽어 dict로 반환(실패 시 빈 dict).
-
-    반환 키: source_sheet / autostart / debug_log (bool).
-    """
-    if base_dir is None:
-        if getattr(sys, "frozen", False):
-            base_dir = os.path.dirname(sys.executable)
-        else:
-            base_dir = os.path.dirname(os.path.abspath(__file__))
-    path = os.path.join(base_dir, _CFG_FILE_NAME)
-    out = {}
-    if not os.path.exists(path):
-        return out
-    try:
-        import configparser as _cp
-        c = _cp.ConfigParser()
-        c.read(path, encoding="utf-8")
-        if c.has_section("options"):
-            for _k in ("source_sheet", "autostart", "debug_log"):
-                if c.has_option("options", _k):
-                    out[_k] = _ini_str_to_bool(c.get("options", _k))
-    except Exception:
-        pass
-    return out
-
 # ══════════════════════════════════════════════════════════
 # 【2-2】 글꼴(폰트) 이름 상수
 # ══════════════════════════════════════════════════════════
@@ -316,109 +287,6 @@ def _read_ini_options(base_dir=None):
 # FONT_MONO  : 로그창 등 코드형 텍스트용 고정폭 폰트 "Consolas"
 FONT_FAMILY = "맑은 고딕"
 FONT_MONO = "Consolas"
-
-# ══════════════════════════════════════════════════════════
-# 【관측】 런타임 상세(C등급) 로거
-#   · DEBUG_CRASH_LOG 하나로 crash_dump.txt + 런타임 로그를 동시 on/off
-#   · Off(False)이면 두 파일 모두 생성되지 않음(스텁이 no-op로 동작)
-#   · 파일명: djbus_runtime_YYYYMMDD_HHMMSS.log (생성 시각 == 그 회차 시작)
-#   · 회전 트리거: ① 프로그램 시작  ② 엑셀 '완료' 파일 생성 시
-#   · 각 줄에 기록 시각 + 스레드명/ID 를 남겨 원인 귀속(attribution)에 사용
-# ══════════════════════════════════════════════════════════
-class _RuntimeLog:
-    """운영 상세(C등급) 로거. 파일을 열고 '현재 기록 중인 파일'을 스스로 안다."""
-
-    def __init__(self):
-        self.fp = None
-        self.path = None
-
-    @staticmethod
-    def _base_dir():
-        if getattr(sys, "frozen", False):
-            return os.path.dirname(sys.executable)
-        return os.path.dirname(os.path.abspath(__file__))
-
-    def _open(self):
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.path = os.path.join(self._base_dir(), "djbus_runtime_%s.log" % stamp)
-        self.fp = open(self.path, "a", encoding="utf-8", buffering=1)
-
-    def start(self, reason="시작"):
-        try:
-            self._open()
-            self._raw("[LOG] 런타임 상세 로그 시작 (v%s, %s)" % (APP_VERSION, sys.platform))
-            self._raw("[LOG] 현재 기록 파일: %s" % self.path)
-        except Exception:
-            pass
-
-    def rotate(self, reason="교체"):
-        try:
-            if self.fp is not None:
-                self._raw("[LOG] 로그 교체 (%s) → 이전 파일 종료" % reason)
-                self.fp.close()
-                self.fp = None
-            self._open()
-            self._raw("[LOG] 새 런타임 로그 시작 (%s)" % reason)
-            self._raw("[LOG] 현재 기록 파일: %s" % self.path)
-        except Exception:
-            pass
-
-    def _raw(self, msg):
-        if self.fp is None:
-            return
-        try:
-            ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            self.fp.write("[%s] [%s:%d] %s\n"
-                          % (ts, threading.current_thread().name,
-                             threading.get_ident(), msg))
-            self.fp.flush()
-        except Exception:
-            pass
-
-    def write(self, msg):
-        self._raw(msg)
-
-    def close(self):
-        try:
-            if self.fp is not None:
-                self._raw("[LOG] 런타임 로그 종료")
-                self.fp.close()
-                self.fp = None
-        except Exception:
-            pass
-
-
-class _RuntimeLogStub:
-    """DEBUG_CRASH_LOG=False 일 때 쓰이는 no-op 로거(파일 미생성)."""
-    path = None
-    def start(self, *a, **k): pass
-    def rotate(self, *a, **k): pass
-    def write(self, *a, **k): pass
-    def close(self): pass
-
-
-_rt_log = _RuntimeLogStub()
-
-
-def _gc_stats_line(tag):
-    """쓰레기 '수치' 스냅샷 한 줄. gc.collect()는 호출하지 않고 카운터만 읽음."""
-    import gc
-    try:
-        g0, g1, g2 = gc.get_count()
-        st = gc.get_stats()
-        return ("[GC] %s 카운터=(%d,%d,%d) gen2누적수거=%d 도달불가=%d gc_on=%s"
-                % (tag, g0, g1, g2, st[2]["collected"], len(gc.garbage), gc.isenabled()))
-    except Exception:
-        return "[GC] %s 조회 실패" % tag
-
-
-def get_current_runtime_log():
-    """현재 기록 중인 런타임 로그 경로 반환(프로그램은 이 값을 항상 알고 있음)."""
-    return _rt_log.path
-
-
-# ══════════════════════════════════════════════════════════
-
 
 # ══════════════════════════════════════════════════════════
 # 【2-3】 아이콘/이미지 데이터 (Base64 인코딩)
@@ -536,6 +404,9 @@ def _make_palette(mode):
         p.setColor(QPalette.ToolTipBase, QColor(53, 53, 53))
         p.setColor(QPalette.ToolTipText, QColor(220, 220, 220))
         p.setColor(QPalette.Link, QColor(100, 180, 255))
+        p.setColor(QPalette.Disabled, QPalette.ButtonText, QColor(90, 90, 90))
+        p.setColor(QPalette.Disabled, QPalette.WindowText, QColor(90, 90, 90))
+        p.setColor(QPalette.Disabled, QPalette.Text, QColor(90, 90, 90))
     else:
         p.setColor(QPalette.Window, QColor(240, 240, 240))
         p.setColor(QPalette.WindowText, QColor(0, 0, 0))
@@ -549,6 +420,9 @@ def _make_palette(mode):
         p.setColor(QPalette.ToolTipBase, QColor(255, 255, 220))
         p.setColor(QPalette.ToolTipText, QColor(0, 0, 0))
         p.setColor(QPalette.Link, QColor(30, 100, 220))
+        p.setColor(QPalette.Disabled, QPalette.ButtonText, QColor(170, 170, 170))
+        p.setColor(QPalette.Disabled, QPalette.WindowText, QColor(170, 170, 170))
+        p.setColor(QPalette.Disabled, QPalette.Text, QColor(170, 170, 170))
     return p
 
 # ══════════════════════════════════════════════════════════
@@ -1533,7 +1407,11 @@ class DJBusRecorder(QMainWindow):
             pass
 
         if getattr(sys, 'frozen', False):
-            self.current_dir = os.path.dirname(sys.executable)
+            _exe = os.path.abspath(sys.executable)
+            if sys.platform == "darwin" and ".app/Contents/MacOS" in _exe:
+                self.current_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(_exe))))
+            else:
+                self.current_dir = os.path.dirname(_exe)
         else:
             self.current_dir = os.path.dirname(os.path.abspath(__file__))
 
@@ -1569,7 +1447,6 @@ class DJBusRecorder(QMainWindow):
         self._stop_scheduled_dt = None    # 예약 기록 중지: 목표 datetime
         self.opt_autostart = False    # [옵션] 실행 즉시 자동 기록시작 (ini [options] autostart)
         self.opt_source_sheet = EXCEL_SOURCE_SHEET  # [옵션] 엑셀 출처표시 시트 (ini [options] source_sheet)
-        self.opt_debug_log = False    # [옵션] 디버그 로그 활성화 (ini [options] debug_log, 재시작 이후 적용)
 
         self.sig_log.connect(self._slot_log)
         self.sig_record.connect(self._slot_record)
@@ -1658,10 +1535,6 @@ class DJBusRecorder(QMainWindow):
         self.act_autostart.setEnabled(bool(self.api_key_main))
         self.act_autostart.toggled.connect(self._on_autostart_toggle)
 
-        self.act_debug_log = menu_option.addAction("디버그 로그 활성화(프로그램 재시작 이후 적용됨)")
-        self.act_debug_log.setCheckable(True)
-        self.act_debug_log.setChecked(self.opt_debug_log)
-        self.act_debug_log.toggled.connect(self._on_debug_log_toggle)
 
         menu_route = menubar.addMenu("노선도 선택")
         for rnm in ROUTE_MENU_ORDER:
@@ -1851,7 +1724,8 @@ class DJBusRecorder(QMainWindow):
         app.setStyle(QStyleFactory.create("Fusion"))
         p = _make_palette(mode)
         app.setPalette(p)
-
+        for widget in app.allWidgets():
+            widget.setPalette(p)
         if hasattr(self, '_info_lbl'):
             self._info_lbl.setText(self._make_info_html(p.color(QPalette.Link).name()))
 
@@ -1884,19 +1758,16 @@ class DJBusRecorder(QMainWindow):
     @Slot(int, tuple)
     def _slot_record(self, idx, entry):
         (self.table_depart if idx == 0 else self.table_arrive).add_row(entry)
-        _rt_log.write("[SIG] record idx=%s %s" % (idx, entry[2] if len(entry) > 2 else entry,))
 
     @Slot(str, list)
     def _slot_update_map(self, rnm, buses):
         if rnm in self.route_map_panels:
             self.route_map_panels[rnm].update_buses(buses)
-            _rt_log.write("[SIG] update_map %s (%d대)" % (rnm, len(buses)))
 
     @Slot(str)
     def _slot_clear_map(self, rnm):
         if rnm in self.route_map_panels:
             self.route_map_panels[rnm].update_buses([])
-            _rt_log.write("[SIG] clear_map %s" % (rnm,))
 
 
     @Slot(str, object)
@@ -1907,7 +1778,6 @@ class DJBusRecorder(QMainWindow):
 
     def log(self, msg):
         self.sig_log.emit(msg)
-        _rt_log.write("[LOG] %s" % (msg,))
 
 # ──────────────────────────────────────────────────────────
 # 【6-13】 _make_fernet() → Fernet | None
@@ -1970,8 +1840,6 @@ class DJBusRecorder(QMainWindow):
                 self.opt_autostart = _ini_str_to_bool(cfg.get("options", "autostart"))
             if cfg.has_option("options", "source_sheet"):
                 self.opt_source_sheet = _ini_str_to_bool(cfg.get("options", "source_sheet"))
-            if cfg.has_option("options", "debug_log"):
-                self.opt_debug_log = _ini_str_to_bool(cfg.get("options", "debug_log"))
         except:
             pass
 
@@ -1995,7 +1863,6 @@ class DJBusRecorder(QMainWindow):
             cfg["options"] = {}
         cfg["options"]["autostart"] = _bool_to_ini(self.opt_autostart)
         cfg["options"]["source_sheet"] = _bool_to_ini(self.opt_source_sheet)
-        cfg["options"]["debug_log"] = _bool_to_ini(self.opt_debug_log)
         try:
             with open(self._CFG_FILE, "w", encoding="utf-8") as f:
                 cfg.write(f)
@@ -2297,9 +2164,8 @@ class DJBusRecorder(QMainWindow):
                 continue
             try:
                 p = dict(params)
-                p['serviceKey'] = unquote(key)
+                p['ServiceKey'] = unquote(key)
                 resp = requests.get(url, params=p, timeout=10)
-                _rt_log.write("[API] 요청 %s → HTTP %s" % (url, resp.status_code))
                 LP = ("TOO MANY", "LIMITED NUMBER", "LIMITED_NUMBER", "RATE LIMIT", "<headerCd>22</headerCd>")
                 if any(pt in resp.text.upper() for pt in LP):
                     lh += 1
@@ -2429,17 +2295,6 @@ class DJBusRecorder(QMainWindow):
         self.log(f"⚙ 실행 즉시 자동 기록시작(재시작 이후 적용): {'켜짐' if self.opt_autostart else '꺼짐'}")
 
 # ──────────────────────────────────────────────────────────
-# 【6-27】 _on_debug_log_toggle(checked)
-#   [옵션] → [디버그 로그 활성화] 체크 상태 변경 시 호출.
-#   값은 DJ_Bus_Config.ini [options] debug_log 에 저장되며,
-#   실제 로그 설치는 '프로그램 재시작 이후'부터 적용된다.
-# ──────────────────────────────────────────────────────────
-    def _on_debug_log_toggle(self, checked):
-        self.opt_debug_log = bool(checked)
-        self._save_config()
-        self.log(f"⚙ 디버그 로그 활성화(재시작 이후 적용): {'켜짐' if self.opt_debug_log else '꺼짐'}")
-
-# ──────────────────────────────────────────────────────────
 # 【6-28】 _auto_start_record()
 #   '실행 즉시 자동 기록시작' 옵션이 켜진 상태에서 프로그램 기동 시 자동 호출.
 #   - _init_route_map_panels()에서 노선 초기화 완료 후 단일샷 QTimer로 1회만 예약됨
@@ -2555,7 +2410,6 @@ class DJBusRecorder(QMainWindow):
     def _main_loop(self):
         nc = time.time()
         while self.is_monitoring:
-            _rt_log.write("[HB] _main_loop 회차 진입")
             self._refresh_data()
             nc += self.refresh_interval
             st = nc - time.time()
@@ -2791,7 +2645,6 @@ class DJBusRecorder(QMainWindow):
             return
         try:
             self._core_excel_save(self.auto_save_path, True)
-            _rt_log.write("[SAVE] _core_excel_save 완료")
         finally:
             self._save_lock.release()
 
@@ -2808,7 +2661,6 @@ class DJBusRecorder(QMainWindow):
             return
         try:
             self._core_excel_save(self.auto_save_path, False)
-            _rt_log.write("[SAVE] 최종 저장 완료(완료 처리 없음)")
         finally:
             self._save_lock.release()
 
@@ -2860,7 +2712,6 @@ class DJBusRecorder(QMainWindow):
             self.auto_save_path = os.path.join(self.current_dir, fn)
             self.log(f"📁 실시간 기록파일 변경: {os.path.basename(self.auto_save_path)}")
             self._saved_record_count = len(self.recorded_data)
-            _rt_log.rotate("엑셀 완료 파일 전환")
         except Exception as e:
             self.log(f"⚠ 완료 전환 중 오류: {e}")
 
@@ -2879,7 +2730,6 @@ class DJBusRecorder(QMainWindow):
 # ──────────────────────────────────────────────────────────
     def _core_excel_save(self, tp, sc=False):
         try:
-            _rt_log.write(_gc_stats_line("저장 전"))
             cols = ["데이터시각", "운행시작/종료", "정류소이름(번호)", "노선", "차량번호"]
             df = pd.DataFrame(self.recorded_data, columns=cols)
             def gbd(ds):
@@ -2912,7 +2762,6 @@ class DJBusRecorder(QMainWindow):
                         self._axs(w.sheets[bd], sd)
                 self._write_source_sheet(w.book)
             self._saved_record_count = len(self.recorded_data)
-            _rt_log.write(_gc_stats_line("저장 후"))
         except PermissionError:
             self.log("⚠ 엑셀 파일이 열려 있어 저장을 건너뜁니다.")
         except Exception as e:
@@ -2929,9 +2778,7 @@ class DJBusRecorder(QMainWindow):
 # ──────────────────────────────────────────────────────────
     def _write_source_sheet(self, wb):
         if not getattr(self, "opt_source_sheet", EXCEL_SOURCE_SHEET):
-            _rt_log.write("[SHEET] 출처표시 시트 생성 건너뜀 (옵션 source_sheet=off)")
             return
-        _rt_log.write("[SHEET] 출처표시 시트 생성 (%s)" % _SRC_SHEET_NAME)
         ws = wb.create_sheet(_SRC_SHEET_NAME, 0)
         rows = [
             ("■ 출처 표시", ""),
@@ -3485,20 +3332,6 @@ class DJBusRecorder(QMainWindow):
         event.accept()
 
 # ══════════════════════════════════════════════════════════
-# 【진단】 크래시 디버그 스위치 (기본값 False = 평소 사용 시 꺼둠)
-#   이 스위치는 오직 "강제종료 시 crash_dump.txt 로그 파일을
-#   남길 것인가"만 결정함. On/Off와 무관하게 프로그램의 실제
-#   작동(메뉴·지도·저장·GC 스레드 안전화 조치 등)은 항상 동일함.
-#   → 평소 사용 시: False (로그 안 남김, 파일 I/O 부담도 없음)
-#   → 강제종료가 재발할 때 원인 파악용: True로 켜서 재현
-# ══════════════════════════════════════════════════════════
-# 기본값 (ini [options] debug_log 미설정 시). 실제 값은 실행 시 ini에서 읽어 덮어쓴다.
-DEBUG_CRASH_LOG = False
-
-if __name__ == "__main__":
-    # ── [옵션] 디버그 로그: DJ_Bus_Config.ini [options] debug_log (on/off) ──
-    DEBUG_CRASH_LOG = bool(_read_ini_options().get("debug_log", False))
-# ══════════════════════════════════════════════════════════
 # 【7】 프로그램 진입점
 #   이 파일을 직접 실행했을 때만 이 블록이 실행됨.
 #   ① [항상 적용] GC 스레드 안전화: 자동 GC를 끄고 메인(GUI)
@@ -3506,14 +3339,12 @@ if __name__ == "__main__":
 #      → 백그라운드 스레드(_main_loop 등)에서 GC가 돌며 Qt 객체가
 #        엉뚱한 스레드에서 소멸되어 발생하는
 #        "Windows fatal exception: access violation" 크래시를 방지.
-#   ② [DEBUG_CRASH_LOG=True일 때만] crash_dump.txt 로깅 설치
-#      (faulthandler + 미처리 예외 후킹 + Qt 메시지 핸들러 +
-#       GC 발생 시점/스레드 기록)
-#   ③ QApplication 생성 ("Fusion" 스타일 적용)
-#   ④ detect_os_dark_mode()로 OS 다크모드 감지 → 팔레트 적용
-#   ⑤ DJBusRecorder 창 생성 및 표시
-#   ⑥ app.exec()로 이벤트 루프 시작 (사용자가 창을 닫을 때까지 대기)
+#   ② QApplication 생성 ("Fusion" 스타일 적용)
+#   ③ detect_os_dark_mode()로 OS 다크모드 감지 → 팔레트 적용
+#   ④ DJBusRecorder 창 생성 및 표시
+#   ⑤ app.exec()로 이벤트 루프 시작 (사용자가 창을 닫을 때까지 대기)
 # ══════════════════════════════════════════════════════════
+if __name__ == "__main__":
 
     # ── ① [항상 적용] GC를 메인(GUI) 스레드에서만 실행 ──────────
     #   자동(백그라운드 임의 스레드) GC를 끄고, 메인 스레드의
@@ -3524,80 +3355,9 @@ if __name__ == "__main__":
     gc.disable()
 
     def _periodic_gc():
-        n = gc.collect()
-        if DEBUG_CRASH_LOG and n and '_crash_log' in globals():
-            _crash_log.write(
-                f"[{datetime.now():%H:%M:%S}] [진단] GC(전체세대) 실행 "
-                f"(스레드: 메인) → {n}개 객체 회수\n"
-            )
-            _crash_log.flush()
+        gc.collect()
 
-    # ─────────────────────────────────────────────────────────
-
-    # ── ② [DEBUG_CRASH_LOG=True일 때만] crash_dump.txt 로깅 설치 ──
-    if DEBUG_CRASH_LOG:
-        import faulthandler
-        import traceback
-
-        if getattr(sys, "frozen", False):
-            _base_dir = os.path.dirname(sys.executable)
-        else:
-            _base_dir = os.path.dirname(os.path.abspath(__file__))
-        _crash_path = os.path.join(_base_dir, "crash_dump.txt")
-
-        # 반드시 전역 참조로 열어 둔다 (GC되면 faulthandler가 무효화됨)
-        _crash_log = open(_crash_path, "a", encoding="utf-8", buffering=1)
-        _crash_log.write(
-            f"\n\n===== 실행 시작 {datetime.now():%Y-%m-%d %H:%M:%S} "
-            f"(v{APP_VERSION}, {sys.platform}) =====\n"
-        )
-
-        # C 레벨 치명적 크래시(세그폴트 등) 스택 덤프
-        faulthandler.enable(file=_crash_log, all_threads=True)
-
-        # 파이썬 미처리 예외 기록
-        def _log_exc(prefix, etype, value, tb):
-            _crash_log.write(f"\n[{datetime.now():%H:%M:%S}] {prefix}\n")
-            traceback.print_exception(etype, value, tb, file=_crash_log)
-            _crash_log.flush()
-
-        def _hook(etype, value, tb):
-            _log_exc("메인 스레드 미처리 예외", etype, value, tb)
-            sys.__excepthook__(etype, value, tb)
-
-        def _thread_hook(args):
-            name = getattr(args.thread, "name", "?")
-            _log_exc(f"스레드({name}) 미처리 예외",
-                     args.exc_type, args.exc_value, args.exc_traceback)
-
-        sys.excepthook = _hook
-        threading.excepthook = _thread_hook
-
-        # Qt 내부 경고/치명적 오류 기록
-        from PySide6.QtCore import qInstallMessageHandler, QtMsgType
-
-        _QT_LV = {
-            QtMsgType.QtDebugMsg: "DEBUG",
-            QtMsgType.QtInfoMsg: "INFO",
-            QtMsgType.QtWarningMsg: "WARNING",
-            QtMsgType.QtCriticalMsg: "CRITICAL",
-            QtMsgType.QtFatalMsg: "FATAL",
-        }
-
-        def _qt_msg(mode, ctx, msg):
-            lv = _QT_LV.get(mode, str(mode))
-            loc = f" ({ctx.file}:{ctx.line})" if getattr(ctx, "file", None) else ""
-            _crash_log.write(f"[{datetime.now():%H:%M:%S}] Qt-{lv}: {msg}{loc}\n")
-            _crash_log.flush()
-
-        qInstallMessageHandler(_qt_msg)
-
-        # ── ②-b [DEBUG_CRASH_LOG=True일 때만] 런타임 상세(C등급) 로그 시작 ──
-        _rt_log = _RuntimeLog()
-        _rt_log.start("프로그램 시작")
-    # ─────────────────────────────────────────────────────────
-
-    # ── ③~⑥ 원래의 시작 절차 ──
+    # ── ②~⑤ 원래의 시작 절차 ──
     app = QApplication(sys.argv)
 
     # ── GC 타이머: QApplication 생성 이후 시작 (이벤트 루프 존재 보장) ──
@@ -3611,9 +3371,4 @@ if __name__ == "__main__":
     window.show()
 
     _rc = app.exec()
-    if DEBUG_CRASH_LOG:
-        _crash_log.write(f"===== 정상 종료 (code={_rc}) "
-                         f"{datetime.now():%Y-%m-%d %H:%M:%S} =====\n")
-        _crash_log.close()
-        _rt_log.close()
     sys.exit(_rc)
