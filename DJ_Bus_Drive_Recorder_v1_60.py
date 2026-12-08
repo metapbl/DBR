@@ -67,6 +67,7 @@
 # 【5】 RecordTable 클래스 (운행 기록 표 위젯)
 #      ├─ 【5-1】  __init__()              초기화·표 구성
 #      └─ 【5-2】  add_row()              새 기록 행 추가
+# 【5-A】 DayFileAnalyzer 클래스 (완료 파일 → 분석완료 파일, 대진여객운행분석기 v2.4 내장)
 # 【6】 DJBusRecorder 클래스 (메인 창 - 프로그램 본체)
 #      ├─ 【6-1】  __init__()              초기화·시그널·변수 선언·자동 노선 초기화
 #      ├─ 【6-2】  _make_info_html()       메뉴바 우측 제작자 HTML 생성
@@ -229,7 +230,9 @@ from PySide6.QtGui import ( # type: ignore
 try:
     import requests # type: ignore
     import pandas as pd # type: ignore
-    from openpyxl.styles import Font as XlFont, PatternFill, Alignment # type: ignore
+    from openpyxl.styles import Font as XlFont, PatternFill, Alignment, Border, Side # type: ignore
+    from openpyxl import load_workbook # type: ignore
+    from openpyxl.formatting.rule import FormulaRule # type: ignore
 except ImportError as e:
     print(f"필수 패키지 누락: {e}\npip install requests pandas openpyxl PySide6")
     sys.exit(1)
@@ -1359,6 +1362,252 @@ class RecordTable(QWidget):
                 it.setTextAlignment(Qt.AlignCenter)
             self.table.setItem(row, col, it)
         self.table.scrollToBottom()
+
+# ══════════════════════════════════════════════════════════
+# 【5-A】 DayFileAnalyzer 클래스 — 대진여객운행분석기 v2.4 내장
+#   하루 기록이 끝나 '_완료' 파일이 만들어지면 같은 데이터로 '_분석완료' 파일을 만든다.
+#   분석 로직은 대진여객운행분석기 v2.4와 같다 (분석기 .py의 핵심 메서드를 그대로 옮김).
+#   GUI·진행률 표시 부분만 빼고, 오류는 예외로 올려 호출한 쪽에서 로그로 남긴다.
+# ══════════════════════════════════════════════════════════
+class DayFileAnalyzer:
+    """하루치 완료 파일을 분석해 노선별 탭의 분석 결과 파일을 만든다 (대진여객운행분석기 v2.4와 같은 결과).
+    trip_rules: {노선: [하루 전체 행 수, 운행시작 횟수]} / gyodae_limits: {노선: 교대가 되는 행 번호}.
+    기준이 없는 노선은 불법 판정을 하지 않는다(H열 없음)."""
+    # 분석에 쓰는 원본 열 (A~E). 이 열들이 있는 시트만 데이터로 읽는다.
+    DATA_COLS = ["데이터시각", "운행시작/종료", "정류소이름(번호)", "노선", "차량번호"]
+
+    def __init__(self, trip_rules, gyodae_limits):
+        self.TRIP_RULES = trip_rules
+        self.GYODAE_LIMITS = gyodae_limits
+
+    def classify_car(self, group):
+        """차량 뭉치 판정: "ok"(기준과 정확히 일치), "short"(기준 바퀴수 미달),
+        "free"(기준이 없는 노선: 불법 판정 없이 표시), None(삭제: 기준 초과·시작/종료 짝 불일치)."""
+        route = str(group['노선'].iloc[0])
+        b_col_name = group.columns[1] # B열 (운행시작/종료)
+
+        if route not in self.TRIP_RULES:
+            return "free"
+        req = self.TRIP_RULES[route]
+        if len(group) == req[0] and len(group[group[b_col_name] == "운행시작"]) == req[1]:
+            return "ok"
+        if len(group) < req[0]:
+            return "short"
+        return None
+
+    def apply_medium_border(self, ws, start_row, end_row, max_col):
+        medium = Side(style='medium')
+        for j in range(1, max_col + 1):
+            curr_t = ws.cell(row=start_row, column=j).border
+            ws.cell(row=start_row, column=j).border = Border(top=medium, left=curr_t.left, right=curr_t.right, bottom=curr_t.bottom)
+            curr_b = ws.cell(row=end_row, column=j).border
+            ws.cell(row=end_row, column=j).border = Border(bottom=medium, left=curr_b.left, right=curr_b.right, top=curr_b.top)
+        for i in range(start_row, end_row + 1):
+            curr_l = ws.cell(row=i, column=1).border
+            ws.cell(row=i, column=1).border = Border(left=medium, right=curr_l.right, top=curr_l.top, bottom=curr_l.bottom)
+            curr_r = ws.cell(row=i, column=max_col).border
+            ws.cell(row=i, column=max_col).border = Border(right=medium, left=curr_r.left, top=curr_r.top, bottom=curr_r.bottom)
+
+    def read_data_sheets(self, input_path):
+        """모든 시트 중 DATA_COLS 머리글로 시작하는 시트만 A~E열로 읽어 합친다.
+        원본(안내 탭 유무 무관)·v2.3 결과(Sheet1)·v2.4 결과(노선별 탭)를 모두 같은 방식으로 읽는다.
+        반환: (DataFrame, 열 너비를 가져올 첫 데이터 시트 이름)"""
+        sheets = pd.read_excel(input_path, sheet_name=None, header=0)
+        frames, first = [], None
+        for name, sdf in sheets.items():
+            if list(sdf.columns[:5]) == self.DATA_COLS:
+                frames.append(sdf.iloc[:, :5])
+                first = first or name
+        if not frames:
+            raise ValueError("분석할 데이터 시트가 없습니다.\n(필요한 열: " + ", ".join(self.DATA_COLS) + ")")
+        return pd.concat(frames, ignore_index=True), first
+
+    @staticmethod
+    def route_sort_key(route):
+        """노선 탭 순서: 앞자리 숫자 크기순(110A → 143 → 1020 …), 숫자가 없으면 뒤로."""
+        m = re.match(r"\d+", route)
+        return (0, int(m.group()), route) if m else (1, 0, route)
+
+    def analyze(self, input_path, output_path, wb_hook=None):
+        df, src_sheet = self.read_data_sheets(input_path)
+        df = df.dropna(subset=["데이터시각", "노선", "차량번호"])
+        df['노선'] = df['노선'].astype(str)
+        df['_calc_time'] = pd.to_datetime(df['데이터시각'])
+
+        status = {key: self.classify_car(g) for key, g in df.groupby(['노선', '차량번호'])}
+        short_cars = {key for key, s in status.items() if s == "short"}
+        df_cleaned = df[[status[key] is not None for key in zip(df['노선'], df['차량번호'])]].copy()
+        if df_cleaned.empty:
+            raise ValueError("원본 엑셀에 정해진 조건에 맞는 데이터가 한 건도 없습니다.")
+
+        # 차량(뭉치)별 첫 운행 시각 → 노선 안에서 첫 운행이 빠른 차량 뭉치부터 오름차순
+        df_cleaned['_first_time'] = df_cleaned.groupby(['노선', '차량번호'])['_calc_time'].transform('min')
+        df_sorted = df_cleaned.sort_values(by=['노선', '_first_time', '차량번호', '_calc_time'])
+
+        illegal_count = 0
+        gyodae_limits = self.GYODAE_LIMITS
+
+        # 정렬된 상태(sort=False) 그대로 그룹화하여 시간차 시뮬레이션
+        for (route, car), group in df_sorted.groupby(['노선', '차량번호'], sort=False):
+            if (route, car) in short_cars or str(route) not in self.TRIP_RULES:
+                continue  # 바퀴 수 미달 차량·기준 없는 노선은 불법을 판정하지 않음
+            group = group.reset_index(drop=True)
+            n = len(group)
+            limit = gyodae_limits.get(str(route))
+
+            g_vals = []
+            for k in range(n):
+                if k == n - 1:
+                    g_vals.append("운행 끝")
+                else:
+                    next_count = k + 2
+                    if limit and next_count == limit:
+                        g_vals.append("교대")
+                    else:
+                        diff = (group.at[k+1, '_calc_time'] - group.at[k, '_calc_time']).total_seconds() / 60.0
+                        g_vals.append(int(diff))
+
+            for k in range(n):
+                if group.iloc[k, 1] == "운행종료":
+                    g_val = g_vals[k]
+                    if isinstance(g_val, (int, float)):
+                        prev_g = g_vals[k-1] if k > 0 and isinstance(g_vals[k-1], (int, float)) else 0
+                        if (prev_g < 120 and g_val < 10) or (120 <= prev_g < 240 and g_val < 15) or (prev_g >= 240 and g_val < 30):
+                            illegal_count += 1
+
+        # 노선별 탭으로 저장 (계산용 임시 열 제거)
+        df_sorted = df_sorted.drop(columns=['_calc_time', '_first_time'])
+        routes = sorted(df_sorted['노선'].unique(), key=self.route_sort_key)
+        with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
+            for route in routes:
+                df_sorted[df_sorted['노선'] == route].to_excel(writer, sheet_name=str(route)[:31], index=False)
+
+        wb = load_workbook(output_path)
+        src_wb = load_workbook(input_path)
+        widths = {cl: cd.width for cl, cd in src_wb[src_sheet].column_dimensions.items()}
+        src_wb.close()
+
+        for ws in wb.worksheets:
+            short = {car for r, car in short_cars if r == ws.title}
+            self.format_route_sheet(ws, gyodae_limits.get(ws.title), widths, short, ws.title in self.TRIP_RULES)
+
+        if wb_hook:
+            wb_hook(wb)   # 안내(출처) 탭 추가 등
+        wb.save(output_path)
+        return illegal_count
+
+
+    def format_route_sheet(self, ws, limit, widths, short_cars=(), judge=True):
+        """노선 탭 하나에 운행/휴식·시간(분)·불법 판정 수식과 서식을 넣는다.
+        limit: 이 노선의 교대 기준(차량 내 몇 번째 행에서 교대인지, 없으면 None).
+        short_cars: 바퀴 수 미달 차량번호 — 운행/휴식은 표시, H(불법)는 비우고, 마지막 행 G에 "바퀴 수 미달".
+        judge: False면 기준을 모르는 노선 — H열(불법 판정)을 만들지 않는다."""
+        max_r = ws.max_row
+        last_col = 8 if judge else 7   # H 또는 G
+
+        header_fill = PatternFill(start_color="DDEBF7", end_color="DDEBF7", fill_type="solid")
+        work_fill = PatternFill(start_color="D9D9D9", end_color="D9D9D9", fill_type="solid")
+        rest_fill = PatternFill(start_color="F2F2F2", end_color="F2F2F2", fill_type="solid")
+        white_fill = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+        illegal_fill = PatternFill(start_color="C00000", end_color="C00000", fill_type="solid")
+        first_fill = PatternFill(start_color="FFF2CC", end_color="FFF2CC", fill_type="solid")  # 차량 뭉치 첫 행(A~E)
+
+        bold_font = XlFont(bold=True)
+        white_bold = XlFont(color="FFFFFF", bold=True)
+        center_align = Alignment(horizontal='center', vertical='center')
+        right_align = Alignment(horizontal='right', vertical='center')
+        thin_side = Side(style='thin')
+
+        ws['F1'], ws['G1'] = "운행/휴식", "시간(분)"
+        if judge:
+            ws['H1'] = f'="불법 : " & COUNTIF(H2:H{max_r}, "불법")'
+
+        for cell in ws[1]:
+            cell.font, cell.fill, cell.alignment = bold_font, header_fill, center_align
+
+        start_row = 2
+        car_count = 0
+
+        for i in range(2, max_r + 1):
+            car_count += 1
+
+            for j in range(1, 7):
+                ws.cell(row=i, column=j).alignment = center_align
+            for j in range(7, last_col + 1):
+                ws.cell(row=i, column=j).alignment = right_align
+
+            if i == start_row:
+                trip = 0
+                for j in range(1, 6):
+                    ws.cell(row=i, column=j).fill = first_fill
+
+            if ws.cell(row=i, column=2).value == "운행시작":
+                # 값은 "운행시작" 그대로 두고 표시만 "운행시작 (n회)" — 수식·재입력 판정이 값으로 동작하므로
+                trip += 1
+                ws.cell(row=i, column=2).number_format = f'@" ({trip}회)"'
+
+            curr_car = str(ws.cell(row=i, column=5).value)
+            next_car = str(ws.cell(row=i+1, column=5).value) if i < max_r else None
+
+            if curr_car in short_cars:
+                # 미달 차량: 운행/휴식·간격(분)은 표시, 불법(H)은 공란, 차량 마지막 행 G에 "바퀴 수 미달"
+                ws[f'G{i}'] = "바퀴 수 미달" if curr_car != next_car else f'=INT((A{i+1}-A{i})*1440)'
+                ws[f'F{i}'] = f'=IF(G{i}="바퀴 수 미달", "", IF(B{i}="운행시작", "운행시간", IF(B{i}="운행종료", "휴식시간", "")))'
+                apt = ws.cell(row=i, column=2).value
+                fill = work_fill if apt == "운행시작" else (rest_fill if apt == "운행종료" else None)
+                if fill:
+                    for j in range(6, last_col + 1):
+                        ws.cell(row=i, column=j).fill = fill
+                if curr_car != next_car:
+                    self.apply_medium_border(ws, start_row, i, last_col)
+                    start_row = i + 1
+                    car_count = 0
+                continue
+
+            ws[f'F{i}'] = f'=IF(OR(G{i}="교대", G{i}="운행 끝"), "", IF(B{i}="운행시작", "운행시간", IF(B{i}="운행종료", "휴식시간", "")))'
+
+            if i < max_r:
+                # 한 탭에 한 노선만 있으므로 그 노선의 교대 기준만 수식에 넣는다
+                g = f'IF(E{i+1}<>E{i}, "운행 끝", INT((A{i+1}-A{i})*1440))'
+                if limit:
+                    g = f'IF(COUNTIF($E$2:E{i+1}, E{i+1})={limit}, "교대", {g})'
+                ws[f'G{i}'] = '=' + g
+            else:
+                ws[f'G{i}'] = "운행 끝"
+
+            prev = i - 1
+            if judge:
+                ws[f'H{i}'] = (f'=IF(B{i}<>"운행종료", "", IF(OR(G{i}="", G{i}="교대", G{i}="운행 끝"), "", '
+                               f'IF(OR(AND(N(G{prev}) < 120, G{i} < 10), '
+                               f'AND(N(G{prev}) >= 120, N(G{prev}) < 240, G{i} < 15), '
+                               f'AND(N(G{prev}) >= 240, G{i} < 30)), "불법", "정상")))')
+
+            apt = ws.cell(row=i, column=2).value
+            fill = work_fill if apt == "운행시작" else (rest_fill if apt == "운행종료" else None)
+            if fill:
+                for j in range(6, last_col + 1):
+                    ws.cell(row=i, column=j).fill = fill
+
+            if limit and car_count == limit - 1:
+                for j in range(1, 9):
+                    c = ws.cell(row=i, column=j)
+                    c.border = Border(bottom=thin_side, left=c.border.left, right=c.border.right, top=c.border.top)
+
+            if curr_car != next_car:
+                self.apply_medium_border(ws, start_row, i, last_col)
+                start_row = i + 1
+                car_count = 0
+
+        end = 'H' if judge else 'G'
+        ws.conditional_formatting.add(f'F2:{end}{max_r}', FormulaRule(formula=[f'OR($G2="교대", $G2="운행 끝", $G2="바퀴 수 미달")'], stopIfTrue=True, fill=white_fill))
+        if judge:
+            ws.conditional_formatting.add(f'F2:H{max_r}', FormulaRule(formula=[f'$H2="불법"'], stopIfTrue=True, fill=illegal_fill, font=white_bold))
+
+        for cl, w in widths.items():
+            ws.column_dimensions[cl].width = w
+        ws.column_dimensions['B'].width = 18   # 대진·서울 기록 프로그램(운행시작/종료 18 고정)과 같은 폭, "운행시작 (n회)" 표시 공간
+        ws.column_dimensions['G'].width = 13   # "바퀴 수 미달"이 잘리지 않는 폭
+
 
 class DJBusRecorder(QMainWindow):
 # ══════════════════════════════════════════════════════════
@@ -2871,6 +3120,38 @@ class DJBusRecorder(QMainWindow):
         finally:
             self._save_lock.release()
 
+# ────────────────────────────────────────────────────────
+# 【6-38-1】 _start_day_analysis(done_path)
+#   완료 파일이 만들어진 직후 호출. 같은 폴더에 '_분석완료' 파일을 만든다
+#   (예: 대진여객운행기록_YYYYMMDD_분석완료.xlsx).
+#   - 완료 파일(시간순 원본)은 그대로 두고 분석완료 파일을 하나 더 만든다.
+#   - 기록이 멈추지 않도록 별도 스레드에서 실행하고, 임시 이름으로 저장한 뒤 바꾼다
+#     (도중에 끊겨도 반쯤 만든 분석완료 파일이 남지 않음).
+#   - 분석이 실패해도 완료 파일은 남으므로 분석기 프로그램으로 다시 만들 수 있다.
+#   - 안내(출처) 탭은 [옵션] '엑셀 출처 표시 시트 추가'가 켜져 있을 때만 맨 앞에 넣는다.
+# ────────────────────────────────────────────────────────
+    def _start_day_analysis(self, done_path):
+        folder, base = os.path.split(done_path)
+        out = os.path.join(folder, base.replace("_완료", "_분석완료", 1))
+        tmp = os.path.join(folder, "~분석중_" + os.path.basename(out))
+        rules = dict(self.route_rules)   # 분석 중 설정이 바뀌어도 이 날짜는 완료 시점 기준으로
+        def run():
+            try:
+                # ini [route_rules] (하루 운행 횟수, 교대 회차) → 분석기 기준 (전체 행 수·운행시작 수, 교대 행 번호)
+                trip_rules = {r: [t * 2, t] for r, (t, sh) in rules.items()}
+                gyodae = {r: sh * 2 + 1 for r, (t, sh) in rules.items() if sh}
+                cnt = DayFileAnalyzer(trip_rules, gyodae).analyze(done_path, tmp, self._write_source_sheet)
+                os.replace(tmp, out)
+                self.log(f"📊 분석 완료: {os.path.basename(out)} (불법 {cnt}회)")
+            except Exception as e:
+                self.log(f"⚠ 분석 실패({base}): {e} → 완료 파일은 그대로 남습니다.")
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+        # 데몬이 아닌 스레드: 분석 중에 창을 닫아도 분석을 마친 뒤 종료된다
+        threading.Thread(target=run, daemon=False).start()
+
 # ──────────────────────────────────────────────────────────
 # 【6-38】 _rotate_live_file(new_dates)
 #   완료 조건이 충족되면 현재 '기록중인 실시간 파일'을 완료 이름으로
@@ -2906,6 +3187,7 @@ class DJBusRecorder(QMainWindow):
                 try:
                     os.replace(old_path, cp)
                     self.log(f"📁 완료 전환: {os.path.basename(cp)}")
+                    self._start_day_analysis(cp)   # 같은 데이터로 '_분석완료' 파일까지 이어서 생성
                 except (PermissionError, OSError) as e:
                     self.log(f"⚠ 완료 전환 실패(파일 사용 중) → 다음 파일로 진행: {e}")
             # ② 완료 날짜 표시 + 실시간 데이터에서 제거
