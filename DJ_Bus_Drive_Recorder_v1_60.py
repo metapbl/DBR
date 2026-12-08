@@ -182,6 +182,7 @@ from urllib.parse import unquote
 #   QDialog        : 팝업 대화 상자 기본 클래스.
 #   QDialogButtonBox: OK·Cancel 표준 버튼 묶음.
 #   QLineEdit      : 한 줄 텍스트 입력창.
+#   QSpinBox       : 숫자 입력칸 (운행 횟수 · 교대 설정).
 #   QMessageBox    : 알림·경고·확인 팝업.
 #   QGraphicsView  : 2D 그래픽 뷰 (노선 지도).
 #   QGraphicsScene : 그릴 객체들을 담는 "무대".
@@ -207,7 +208,7 @@ from PySide6.QtWidgets import ( # type: ignore
     QTableWidget, QTableWidgetItem, QHeaderView, QPlainTextEdit,
     QDialog, QDialogButtonBox, QLineEdit, QMessageBox,
     QGraphicsView, QGraphicsScene,
-    QAbstractItemView, QStackedWidget, QStyleFactory, QScrollArea, QMenu
+    QAbstractItemView, QStackedWidget, QStyleFactory, QScrollArea, QMenu, QSpinBox
 )
 from PySide6.QtCore import Qt, QTimer, Signal, Slot # type: ignore
 from PySide6.QtGui import ( # type: ignore
@@ -320,6 +321,13 @@ def _route_sort_key(rnm):
     """노선목록 정렬: 앞자리 숫자 크기순(110A → 143 → 1014 …), 숫자가 없으면(성북05 등) 뒤로."""
     m = re.match(r"\d+", rnm)
     return (0, int(m.group()), rnm) if m else (1, 0, rnm)
+
+
+# 노선별 (하루 운행 횟수, 교대: 몇 회 운행 후 교대 / 0=없음) 기본값.
+# ini [route_rules]가 아직 없을 때만 쓰고, [운행 횟수 · 교대 설정]에서 바꿔 저장한다.
+# 값이 없는 노선은 분석 때 운행 횟수·교대를 모르는 노선으로 보아 불법 판정을 하지 않는다.
+DEFAULT_ROUTE_RULES = {"110A고려대": (6, 3), "110B국민대": (6, 3), "143": (4, 2),
+                       "162": (6, 3), "1020": (10, 5), "1113": (14, 7)}
 
 # ══════════════════════════════════════════════════════════
 # 【2-5】 서울시 버스 공공데이터 API URL 상수
@@ -1428,6 +1436,7 @@ class DJBusRecorder(QMainWindow):
         self.routes_ready = False
         self.route_list = []          # [노선목록] API로 조회한 대진여객 노선 [(rid, rnm)]
         self.selected_routes = {}     # 체크한 노선 {rid: rnm} (ini [routes] selected)
+        self.route_rules = dict(DEFAULT_ROUTE_RULES)  # {노선명: (하루 운행 횟수, 교대 회차)} (ini [route_rules])
         self._autostart_checked = False  # 자동 기록시작은 기동 후 첫 초기화 때 1회만
         self.refresh_interval = 25
         self.recorded_data = []
@@ -1548,6 +1557,9 @@ class DJBusRecorder(QMainWindow):
         self.menu_routes = _StayOpenMenu("노선목록", self)
         menubar.addMenu(self.menu_routes)
         self.menu_routes.addAction("노선목록 조회 중...").setEnabled(False)
+
+        # ── [운행 횟수 · 교대 설정]: 체크한 노선별 하루 운행 횟수·교대 회차 입력 (ini [route_rules]) ──
+        menubar.addAction("운행 횟수 · 교대 설정").triggered.connect(self._show_route_rules)
 
         # ── [노선도 선택]: 체크한 노선만 나열 (_rebuild_map_menu에서 채움) ──
         self.menu_map = menubar.addMenu("노선도 선택")
@@ -1837,6 +1849,7 @@ class DJBusRecorder(QMainWindow):
 # ──────────────────────────────────────────────────────────
     def _load_config(self):
         cfg = configparser.ConfigParser()
+        cfg.optionxform = str   # 노선명(110A고려대 등) 대소문자 유지
         if not os.path.exists(self._CFG_FILE):
             return
         try:
@@ -1856,6 +1869,12 @@ class DJBusRecorder(QMainWindow):
                 rid, _, rnm = item.strip().partition(":")
                 if rid and rnm:
                     self.selected_routes[rid] = rnm
+            # [route_rules] 노선명 = 하루운행횟수,교대회차 (섹션이 있으면 기본값 대신 그대로 쓴다)
+            if cfg.has_section("route_rules"):
+                self.route_rules = {}
+                for rnm, v in cfg.items("route_rules"):
+                    trips, _, shift = v.partition(",")
+                    self.route_rules[rnm] = (int(trips), int(shift or 0))
         except:
             pass
 
@@ -1866,6 +1885,7 @@ class DJBusRecorder(QMainWindow):
 # ──────────────────────────────────────────────────────────
     def _save_config(self):
         cfg = configparser.ConfigParser()
+        cfg.optionxform = str   # 노선명(110A고려대 등) 대소문자 유지
         if os.path.exists(self._CFG_FILE):
             try:
                 cfg.read(self._CFG_FILE, encoding="utf-8")
@@ -1882,6 +1902,7 @@ class DJBusRecorder(QMainWindow):
         if "routes" not in cfg:
             cfg["routes"] = {}
         cfg["routes"]["selected"] = ",".join(f"{rid}:{rnm}" for rid, rnm in self.selected_routes.items())
+        cfg["route_rules"] = {rnm: f"{t},{sh}" for rnm, (t, sh) in self.route_rules.items()}
         try:
             with open(self._CFG_FILE, "w", encoding="utf-8") as f:
                 cfg.write(f)
@@ -2237,6 +2258,68 @@ class DJBusRecorder(QMainWindow):
         self._route_map_select(route['rnm'])
         self.routes_ready = True
         self.menu_routes.menuAction().setEnabled(True)
+
+# ──────────────────────────────────────────────────────────
+# 【6-20-4】 _show_route_rules()
+#   [운행 횟수 · 교대 설정] 클릭 시 호출. [노선목록]에서 체크한 노선마다
+#   하루 운행 횟수와 교대(몇 회 운행 후 교대)를 입력받아 ini [route_rules]에 저장.
+#   '없음'(0)으로 둔 노선은 분석 때 운행 횟수·교대를 모르는 노선으로 보아 불법 판정을 하지 않는다.
+#   기록 동작에는 영향이 없으므로 기록 중에도 바꿀 수 있다.
+# ──────────────────────────────────────────────────────────
+    def _show_route_rules(self):
+        names = list(self.selected_routes.values())
+        if not names:
+            QMessageBox.information(self, "알림", "[노선목록]에서 노선을 먼저 체크해주세요.")
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("운행 횟수 · 교대 설정")
+        lo = QVBoxLayout(dlg)
+        lo.addWidget(QLabel("노선마다 하루 운행 횟수와 교대 시점(몇 회 운행 후 교대)을 입력하세요.\n"
+                            "모르면 '없음'으로 두세요. 그 노선은 불법 판정을 하지 않습니다."))
+        tbl = QTableWidget(len(names), 3)
+        tbl.setHorizontalHeaderLabels(["노선", "하루 운행 횟수", "교대 (몇 회 운행 후)"])
+        tbl.verticalHeader().setVisible(False)
+        tbl.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        spins = []
+        for row, rnm in enumerate(names):
+            item = QTableWidgetItem(rnm)
+            item.setFlags(Qt.ItemIsEnabled)
+            item.setTextAlignment(Qt.AlignCenter)
+            tbl.setItem(row, 0, item)
+            pair = []
+            for col, val in zip((1, 2), self.route_rules.get(rnm, (0, 0))):
+                sp = QSpinBox()
+                sp.setRange(0, 50)
+                sp.setSpecialValueText("없음")
+                sp.setAlignment(Qt.AlignCenter)
+                sp.setValue(val)
+                tbl.setCellWidget(row, col, sp)
+                pair.append(sp)
+            spins.append((rnm, *pair))
+        lo.addWidget(tbl)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        lo.addWidget(bb)
+        def ok():
+            for rnm, sp_t, sp_s in spins:
+                t, sh = sp_t.value(), sp_s.value()
+                if sh and not t:
+                    QMessageBox.warning(dlg, "알림", f"[{rnm}] 교대를 넣으려면 하루 운행 횟수도 입력해주세요.")
+                    return
+                if sh and sh >= t:
+                    QMessageBox.warning(dlg, "알림", f"[{rnm}] 교대 회차는 하루 운행 횟수보다 작아야 합니다.")
+                    return
+            for rnm, sp_t, sp_s in spins:
+                if sp_t.value():
+                    self.route_rules[rnm] = (sp_t.value(), sp_s.value())
+                else:
+                    self.route_rules.pop(rnm, None)
+            self._save_config()
+            self.log("운행 횟수 · 교대 설정을 저장했습니다.")
+            dlg.accept()
+        bb.accepted.connect(ok)
+        bb.rejected.connect(dlg.reject)
+        dlg.resize(480, 130 + 32 * len(names))
+        dlg.exec()
 
 # ──────────────────────────────────────────────────────────
 # 【6-21】 _route_map_select(rnm)
