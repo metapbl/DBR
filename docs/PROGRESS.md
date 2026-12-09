@@ -5,12 +5,13 @@
 - 갱신: 2026-12-09
 
 ## 다음 단계
-1. 작업 8 — API 응답 기록 스크립트 `tools/capture_api.py`(키는 환경 변수, 저장 안 함)와 파이썬 판정 재생 하네스 `tools/replay_python_judge.py`. 기기 단계: 사용자가 자기 키로 운행 시간대 2시간 이상 기록. 작업 11(API)은 3 이후라 먼저 해도 됨
+1. 작업 8 기기 단계 — 메인 인증키를 클립보드에 복사한 뒤 `tools/capture_api.py --hours 2 --interval 60` 실행 → `tools/replay_python_judge.py`로 기대 기록 → 키 없음 확인 후 작업 8 커밋. 그다음 작업 9(판정, 기록 파일 필요). 작업 10(실시간 저장)은 기록 없이도 할 수 있음
 
 ## 열린 문제
 - 없음
 
 ## 사람 확인 대기
+- 작업 8: 운행 시간대에 메인 인증키를 클립보드에 복사하고(보조 키는 실행 중 물으면 복사 후 Enter) `.venv\Scripts\python.exe tools\capture_api.py --hours 2 --interval 60` 실행 (API별 약 730회)
 - (선택) 재부팅 뒤 파이썬판 첫 실행 시간 1회 측정
 <!-- head:end — 위 40줄 이내만 주입된다. 이 줄 위만 고친다. -->
 
