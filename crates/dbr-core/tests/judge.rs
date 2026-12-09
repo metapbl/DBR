@@ -1,0 +1,521 @@
+//! 판정 (계획 1 작업 9): 기록한 실제 응답을 재생해 파이썬판 v1.60 기대 기록과 행 단위로 맞추고,
+//! 기록에 없는 경우(dataTm 없음, 깨진 XML, 30분 중복, 운행 종료 뒤 조회 정지)는 만든 응답으로 확인한다.
+
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use chrono::{NaiveDate, NaiveDateTime};
+use dbr_core::api::{Client, TIMEOUT};
+use dbr_core::judge::{Event, Judge};
+use dbr_core::xlsx::Record;
+use flate2::read::GzDecoder;
+use serde_json::Value;
+
+/// 기대하는 호출 하나와 그 응답. `answer`가 None이면 응답 없이 연결을 끊는다.
+struct Call {
+    path: String,
+    params: Vec<(String, String)>,
+    status: u16,
+    answer: Option<String>,
+}
+
+/// 기대 호출을 차례로 받아 응답하는 가짜 서버. 순서·경로·인자(인증키 빼고)가 다르면 오류로 남긴다.
+struct Server {
+    base: String,
+    queue: Arc<Mutex<VecDeque<Call>>>,
+    errors: Arc<Mutex<Vec<String>>>,
+}
+
+impl Server {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("시험 서버");
+        let base = format!(
+            "http://{}/api/rest",
+            listener.local_addr().expect("시험 서버")
+        );
+        let queue: Arc<Mutex<VecDeque<Call>>> = Arc::default();
+        let errors: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (q, e) = (Arc::clone(&queue), Arc::clone(&errors));
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.expect("시험 서버");
+                let mut head = Vec::new();
+                let mut byte = [0; 1];
+                while !head.ends_with(b"\r\n\r\n")
+                    && stream.read(&mut byte).expect("시험 서버") == 1
+                {
+                    head.push(byte[0]);
+                }
+                let line = String::from_utf8_lossy(&head);
+                let target = line.split(' ').nth(1).unwrap_or_default();
+                let (path, query) = target.split_once('?').unwrap_or((target, ""));
+                let params: Vec<(String, String)> = query
+                    .split('&')
+                    .filter_map(|kv| kv.split_once('='))
+                    .filter(|(k, _)| *k != "ServiceKey")
+                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                    .collect();
+                let Some(call) = q.lock().expect("시험 서버").pop_front() else {
+                    e.lock()
+                        .expect("시험 서버")
+                        .push(format!("기대하지 않은 호출: {path} {params:?}"));
+                    continue;
+                };
+                let mut want = call.params.clone();
+                want.sort();
+                let mut got = params.clone();
+                got.sort();
+                if call.path != path || want != got {
+                    e.lock().expect("시험 서버").push(format!(
+                        "호출이 다릅니다: {path} {params:?} ≠ {} {:?}",
+                        call.path, call.params
+                    ));
+                }
+                if let Some(body) = call.answer {
+                    let head = format!(
+                        "HTTP/1.1 {} X\r\nContent-Type: text/xml;charset=UTF-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        call.status,
+                        body.len()
+                    );
+                    stream.write_all(head.as_bytes()).expect("시험 서버");
+                    stream.write_all(body.as_bytes()).expect("시험 서버");
+                }
+            }
+        });
+        Self {
+            base,
+            queue,
+            errors,
+        }
+    }
+
+    fn client(&self) -> Client {
+        Client::new(&self.base, "KEY1", "KEY2", TIMEOUT)
+    }
+
+    fn expect(&self, calls: Vec<Call>) {
+        self.queue.lock().expect("시험 서버").extend(calls);
+    }
+
+    /// 기대 호출이 모두 쓰였고 틀린 호출이 없었는지.
+    fn check(&self, when: &str) {
+        let errors = self.errors.lock().expect("시험 서버");
+        assert!(errors.is_empty(), "{when}: {}", errors[0]);
+        let left = self.queue.lock().expect("시험 서버").len();
+        assert_eq!(left, 0, "{when}: 기대 호출 {left}개가 쓰이지 않았습니다");
+    }
+}
+
+fn records(events: &[Event]) -> Vec<Record> {
+    events
+        .iter()
+        .filter_map(|e| {
+            if let Event::Record { record, .. } = e {
+                Some(record.clone())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn fixture(name: &str) -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/judge")
+        .join(name)
+}
+
+/// 기록 때 고른 6개 노선 (ID는 기록 파일의 노선 검색 응답에서).
+fn capture_routes() -> Vec<(String, String)> {
+    [
+        ("100100016", "110A고려대"),
+        ("100100015", "110B국민대"),
+        ("100100022", "143"),
+        ("100100034", "162"),
+        ("100100131", "1020"),
+        ("100100133", "1113"),
+    ]
+    .iter()
+    .map(|(id, name)| ((*id).to_owned(), (*name).to_owned()))
+    .collect()
+}
+
+#[test]
+fn replay_matches_python() {
+    let reader = BufReader::new(GzDecoder::new(
+        File::open(fixture("capture_20261209_141955.jsonl.gz")).unwrap(),
+    ));
+    let mut lines = reader
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(&l.unwrap()).unwrap());
+    let meta = lines.next().unwrap();
+    assert_eq!(meta["type"], "meta");
+    assert_eq!(meta["keys"], 2);
+    let server = Server::start();
+    let mut client = server.client();
+    let mut judge: Option<Judge> = None;
+    let mut got = Vec::new();
+    for line in lines {
+        let kind = line["type"].as_str().unwrap();
+        if kind == "records" {
+            continue;
+        }
+        let now: NaiveDateTime = line["now"].as_str().unwrap().parse().unwrap();
+        let calls = line["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| Call {
+                path: c["url"]
+                    .as_str()
+                    .unwrap()
+                    .trim_start_matches("http://ws.bus.go.kr")
+                    .to_owned(),
+                params: c["params"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_owned()))
+                    .collect(),
+                status: c["status"]
+                    .as_u64()
+                    .map_or(0, |s| u16::try_from(s).unwrap()),
+                answer: c.get("text").map(|t| t.as_str().unwrap().to_owned()),
+            })
+            .collect();
+        server.expect(calls);
+        let judge = judge.get_or_insert_with(|| Judge::new(now));
+        let events = if kind == "init" {
+            judge.init_routes(&mut client, &capture_routes())
+        } else {
+            judge.step(&mut client, now)
+        };
+        server.check(line["now"].as_str().unwrap());
+        got.extend(records(&events));
+    }
+    let expected: Vec<[String; 5]> = serde_json::from_reader(
+        File::open(fixture("capture_20261209_141955.expected.json")).unwrap(),
+    )
+    .unwrap();
+    let got: Vec<[String; 5]> = got
+        .into_iter()
+        .map(|r| [r.time, r.kind, r.stop, r.route, r.car])
+        .collect();
+    assert_eq!(got.len(), expected.len());
+    for (i, (g, e)) in got.iter().zip(&expected).enumerate() {
+        assert_eq!(g, e, "{i}번째 행");
+    }
+}
+
+// ── 만든 응답 ──
+
+const STATIONS: [(&str, &str, &str); 6] = [
+    ("ST1", "A", "01001"),
+    ("ST2", "B", "01002"),
+    ("ST3", "C", "01003"),
+    ("ST4", "D", "01004"),
+    ("ST5", "E", "01005"),
+    ("ST6", "F", "01006"),
+];
+
+fn ok(items: &[Vec<(&str, &str)>]) -> String {
+    let body = items
+        .iter()
+        .map(|fields| {
+            let inner = fields
+                .iter()
+                .map(|(k, v)| format!("<{k}>{v}</{k}>"))
+                .collect::<Vec<_>>()
+                .concat();
+            format!("<itemList>{inner}</itemList>")
+        })
+        .collect::<Vec<_>>()
+        .concat();
+    format!(
+        "<ServiceResult><msgHeader><headerCd>0</headerCd><headerMsg>정상적으로 처리되었습니다.</headerMsg></msgHeader><msgBody>{body}</msgBody></ServiceResult>"
+    )
+}
+
+fn call(path: &str, params: &[(&str, &str)], answer: String) -> Call {
+    Call {
+        path: format!("/api/rest{path}"),
+        params: params
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect(),
+        status: 200,
+        answer: Some(answer),
+    }
+}
+
+fn no_data(path: &str, params: &[(&str, &str)]) -> Call {
+    call(
+        path,
+        params,
+        "<ServiceResult><msgHeader><headerCd>4</headerCd><headerMsg>결과가 없습니다.</headerMsg></msgHeader><msgBody/></ServiceResult>".into(),
+    )
+}
+
+fn slst(rid: &str) -> Call {
+    let items: Vec<Vec<(&str, &str)>> = STATIONS
+        .iter()
+        .enumerate()
+        .map(|(i, (id, name, ars))| {
+            vec![
+                ("seq", ["1", "2", "3", "4", "5", "6"][i]),
+                ("station", *id),
+                ("stationNm", *name),
+                ("arsId", *ars),
+            ]
+        })
+        .collect();
+    call(
+        "/busRouteInfo/getStaionByRoute",
+        &[("busRouteId", rid)],
+        ok(&items),
+    )
+}
+
+fn rinf(rid: &str) -> Call {
+    call(
+        "/busRouteInfo/getRouteInfo",
+        &[("busRouteId", rid)],
+        ok(&[vec![
+            ("firstBusTm", "20261209043000"),
+            ("lastBusTm", "20261209230000"),
+        ]]),
+    )
+}
+
+/// 노선 준비: 검색 "0"에 노선들, 나머지는 결과 없음, 노선마다 정류소·노선 정보.
+fn init(server: &Server, client: &mut Client, judge: &mut Judge, routes: &[(&str, &str)]) {
+    let found: Vec<Vec<(&str, &str)>> = routes
+        .iter()
+        .map(|(id, name)| {
+            vec![
+                ("busRouteId", *id),
+                ("busRouteNm", *name),
+                ("corpNm", "대진여객"),
+            ]
+        })
+        .collect();
+    let mut calls = vec![call(
+        "/busRouteInfo/getBusRouteList",
+        &[("strSrch", "0")],
+        ok(&found),
+    )];
+    for q in ["1", "2", "3", "4", "5", "6", "7", "8", "9"] {
+        calls.push(no_data("/busRouteInfo/getBusRouteList", &[("strSrch", q)]));
+    }
+    for (id, _) in routes {
+        calls.push(slst(id));
+        calls.push(rinf(id));
+    }
+    server.expect(calls);
+    let selected: Vec<(String, String)> = routes
+        .iter()
+        .map(|(i, n)| ((*i).to_owned(), (*n).to_owned()))
+        .collect();
+    let events = judge.init_routes(client, &selected);
+    assert_eq!(events, []);
+    server.check("노선 준비");
+}
+
+/// 버스: (차량번호, 마지막 정류소 ID, dataTm)
+fn buses(list: &[(&str, &str, &str)]) -> String {
+    let items: Vec<Vec<(&str, &str)>> = list
+        .iter()
+        .map(|(car, stn, tm)| {
+            vec![
+                ("plainNo", *car),
+                ("lastStnId", *stn),
+                ("lastStTm", "5"),
+                ("dataTm", *tm),
+            ]
+        })
+        .collect();
+    ok(&items)
+}
+
+fn pos1(rid: &str, list: &[(&str, &str, &str)]) -> Call {
+    call(
+        "/buspos/getBusPosByRtid",
+        &[("busRouteId", rid)],
+        buses(list),
+    )
+}
+
+fn pos2(rid: &str, list: &[(&str, &str, &str)]) -> Call {
+    call(
+        "/buspos/getBusPosByRouteSt",
+        &[("busRouteId", rid), ("startOrd", "1"), ("endOrd", "6")],
+        buses(list),
+    )
+}
+
+fn at(h: u32, m: u32) -> NaiveDateTime {
+    NaiveDate::from_ymd_opt(2026, 12, 9)
+        .expect("시각")
+        .and_hms_opt(h, m, 0)
+        .expect("시각")
+}
+
+fn rec(time: &str, kind: &str, stop: &str, route: &str, car: &str) -> Record {
+    Record {
+        time: time.into(),
+        kind: kind.into(),
+        stop: stop.into(),
+        route: route.into(),
+        car: car.into(),
+    }
+}
+
+#[test]
+fn departure_arrival_and_missing_data_time() {
+    let server = Server::start();
+    let mut client = server.client();
+    let mut judge = Judge::new(at(14, 0));
+    init(&server, &mut client, &mut judge, &[("R1", "가")]);
+    server.expect(vec![
+        // 서울1: 2번째 정류소, dataTm 없음 → 지금 시각 / 서울3: 출발 정류소가 아니어도 운행 중으로 등록
+        pos1(
+            "R1",
+            &[("서울1", "ST2", ""), ("서울3", "ST5", "20261209135900")],
+        ),
+        slst("R1"),
+        // 서울3은 종점 도착, 서울9는 운행 중으로 등록되지 않아 기록 안 함
+        pos2(
+            "R1",
+            &[
+                ("서울3", "ST6", "20261209140030"),
+                ("서울9", "ST6", "20261209140031"),
+            ],
+        ),
+    ]);
+    let events = judge.step(&mut client, at(14, 0));
+    server.check("갱신");
+    assert_eq!(
+        records(&events),
+        [
+            rec(
+                "2026-12-09 14:00:00",
+                "운행시작",
+                "B (01002)",
+                "가",
+                "서울1"
+            ),
+            rec(
+                "2026-12-09 14:00:30",
+                "운행종료",
+                "F (01006)",
+                "가",
+                "서울3"
+            ),
+        ]
+    );
+    let Event::Record { status, .. } = &events[0] else {
+        panic!()
+    };
+    assert_eq!(status, "[B(01002) 출발 - 2번째 정류소 감지]");
+}
+
+#[test]
+fn broken_xml_skips_only_that_route() {
+    let server = Server::start();
+    let mut client = server.client();
+    let mut judge = Judge::new(at(14, 0));
+    init(
+        &server,
+        &mut client,
+        &mut judge,
+        &[("R1", "가"), ("R2", "나")],
+    );
+    let broken = |rid| {
+        call(
+            "/buspos/getBusPosByRtid",
+            &[("busRouteId", rid)],
+            "<ServiceResult><msgHeader>".into(),
+        )
+    };
+    server.expect(vec![
+        broken("R1"), // 메인 키
+        broken("R1"), // 보조 키 → 이 노선은 도착 조회도 하지 않는다
+        pos1("R2", &[("서울2", "ST1", "20261209140000")]),
+        slst("R2"),
+        pos2("R2", &[]),
+    ]);
+    let events = judge.step(&mut client, at(14, 0));
+    server.check("갱신");
+    assert_eq!(
+        records(&events),
+        [rec(
+            "2026-12-09 14:00:00",
+            "운행시작",
+            "A (01001)",
+            "나",
+            "서울2"
+        )]
+    );
+}
+
+#[test]
+fn same_departure_is_recorded_again_after_30_minutes() {
+    let server = Server::start();
+    let mut client = server.client();
+    let mut judge = Judge::new(at(14, 0));
+    init(&server, &mut client, &mut judge, &[("R1", "가")]);
+    let mut got = Vec::new();
+    for (h, m) in [(14, 0), (14, 10), (14, 29), (14, 30)] {
+        server.expect(vec![
+            pos1("R1", &[("서울1", "ST1", "")]),
+            slst("R1"),
+            pos2("R1", &[]),
+        ]);
+        got.extend(records(&judge.step(&mut client, at(h, m))));
+        server.check("갱신");
+    }
+    let times: Vec<&str> = got.iter().map(|r| r.time.as_str()).collect();
+    assert_eq!(times, ["2026-12-09 14:00:00", "2026-12-09 14:30:00"]);
+}
+
+#[test]
+fn closed_route_stops_polling_until_5_minutes_before_first_bus() {
+    let server = Server::start();
+    let mut client = server.client();
+    let mut judge = Judge::new(at(1, 0));
+    init(&server, &mut client, &mut judge, &[("R1", "가")]);
+    // 01:00 버스 없음, 운행 시간(04:25~23:30) 밖 → 04:25까지 정지. 도착 조회 결과 없음이면 원본처럼 첫차를 묻는다
+    server.expect(vec![
+        no_data("/buspos/getBusPosByRtid", &[("busRouteId", "R1")]),
+        no_data(
+            "/buspos/getBusPosByRouteSt",
+            &[("busRouteId", "R1"), ("startOrd", "1"), ("endOrd", "6")],
+        ),
+        rinf("R1"),
+    ]);
+    let events = judge.step(&mut client, at(1, 0));
+    server.check("01:00");
+    assert_eq!(
+        events,
+        [Event::Suspended {
+            route: "가".into(),
+            first: "04:30".into()
+        }]
+    );
+    // 정지 중에는 아무것도 부르지 않는다
+    assert_eq!(judge.step(&mut client, at(4, 24)), []);
+    server.check("04:24");
+    server.expect(vec![
+        pos1("R1", &[("서울1", "ST1", "")]),
+        slst("R1"),
+        pos2("R1", &[]),
+    ]);
+    let events = judge.step(&mut client, at(4, 25));
+    server.check("04:25");
+    assert_eq!(records(&events).len(), 1);
+}
