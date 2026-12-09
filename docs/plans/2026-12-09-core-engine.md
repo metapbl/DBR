@@ -28,8 +28,9 @@ Status: active | Started: 2026-12-09 | Source: PRD F2, F3, F6(API 부분), §1 �
 - [x] 5. 영업일·파일 이름 규칙 — `dbr-core/src/day.rs > business_day, done_name, analysis_name, temp_name` (F3) (after: 3)
   - 확인: 실패하는 테스트 먼저 → `cargo test -p dbr-core day` 통과: 02:59→전날·03:00→그날, `_완료`가 있으면 `_완료_1`·`_완료_2`, 임시 이름 `~분석중_`
   - 결과: 2026-12-09 통과 — `cargo test -p dbr-core day` 5개 통과, fmt·clippy·전체 테스트 통과. 실패 테스트를 먼저 돌리는 단계는 건너뜀(테스트와 구현을 함께 씀). chrono 0.4.45 추가
-- [ ] 6. `_완료` 읽기와 분석 값 계산(운행/휴식 시간, 교대, 불법 판정) — `dbr-core/src/analyze.rs`, `xlsx.rs > read_done` (F3, D004) (after: 4, 5)
+- [x] 6. `_완료` 읽기와 분석 값 계산(운행/휴식 시간, 교대, 불법 판정) — `dbr-core/src/analyze.rs`, `xlsx.rs > read_done` (F3, D004) (after: 4, 5)
   - 확인: `cargo test -p dbr-core analyze_values` — 3일치 각 시트의 셀 값·수식 문자열이 v2.4 결과와 같다. 운행 횟수 0인 노선은 H열 없음(F8)
+  - 결과: 2026-12-09 통과 — `analyze_values` 2개 통과(3일치 시트 순서·A~H 칸 값·수식, 불법 횟수 1·30·2는 v2.4 `process_excel` 반환값). 정렬 키·불법 기준을 일부러 틀리게 하면 실패함을 확인 후 되돌림. 기준 없는 노선은 A~G만. calamine 0.40.0 추가(D026). `cargo audit`은 미설치라 못 돌림
 - [ ] 7. `_분석완료` 서식: 열 폭(B=18, G=13), 숫자 형식 `@" (n회)"`, 조건부 서식, 시트 순서 — `xlsx.rs > write_analysis` (D004) (after: 6)
   - 확인: `cargo test -p dbr-core analyze_format` — 서식·열 폭·조건부 서식까지 v2.4 결과와 같다. 분석 도중 실패하면 임시 파일이 지워지고 `_분석완료`가 없다
 - [ ] 8. 판정 기준 데이터: API 응답 기록 스크립트와 파이썬 판정 재생 하네스 — `tools/capture_api.py`(키는 환경 변수, 저장 안 함), `tools/replay_python_judge.py` (F2, D043) (after: 3)

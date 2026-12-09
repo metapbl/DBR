@@ -1,11 +1,11 @@
 # PROGRESS — DBR
 
 ## 상태
-- 단계: 8 구현 · 계획: `docs/plans/2026-12-09-core-engine.md` 작업 6/12
+- 단계: 8 구현 · 계획: `docs/plans/2026-12-09-core-engine.md` 작업 7/12
 - 갱신: 2026-12-09
 
 ## 다음 단계
-1. 작업 6 — `_완료` 읽기(calamine)와 분석 값 계산 `crates/dbr-core/src/analyze.rs`, `xlsx.rs > read_done`. 기준: `crates/dbr-core/tests/fixtures/analysis/` (v2.4: `../대진여객운행분석기v2.4.py > process_excel, format_route_sheet, classify_car`)
+1. 작업 7 — `_분석완료` 서식·쓰기 `crates/dbr-core/src/xlsx.rs > write_analysis` (rust_xlsxwriter). 입력은 `analyze::analyze` → `RouteSheet::cells()`. 남은 것: B열 `@" (n회)"`, 채우기·테두리·조건부 서식, 열 폭(원본 첫 데이터 시트 폭 + B=18·G=13), 임시 파일→이름 바꾸기
 
 ## 열린 문제
 - 없음

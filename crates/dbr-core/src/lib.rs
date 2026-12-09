@@ -1,3 +1,5 @@
 //! 대진여객 버스 운행기록의 판정·저장·분석. 화면 없이 동작하고 자동 테스트로 확인한다 (D024).
 
+pub mod analyze;
 pub mod day;
+pub mod xlsx;
