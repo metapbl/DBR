@@ -30,6 +30,8 @@ pub enum Event {
     RoutesGone(Vec<String>),
     /// 정류소 목록을 못 받아 이 노선은 출발·도착을 판정하지 못한다
     NoStations { route: String },
+    /// 위치 조회가 실패해(깨진 응답·타임아웃 등) 이번 갱신에서 이 노선을 건너뛴다 (PRD F2, 원본은 로그 없이 건너뜀)
+    Skipped { route: String },
 }
 
 /// 정류소 하나: 이름, 정류소 번호(arsId), 정류소 ID(station, 위치 응답의 `lastStnId`와 비교).
@@ -253,7 +255,12 @@ impl Judge {
             self.suspend_until.remove(rid);
         }
         let buses = match self.fetch(api, Endpoint::Pos1, &[("busRouteId", rid)]) {
-            Reply::Failed { .. } => return,
+            Reply::Failed { .. } => {
+                self.events.push(Event::Skipped {
+                    route: route.name.clone(),
+                });
+                return;
+            }
             Reply::NoData => Vec::new(),
             Reply::Items(items) => items,
         };
@@ -277,7 +284,12 @@ impl Judge {
                 self.fetch(api, Endpoint::Rinf, &[("busRouteId", rid)]);
                 return;
             }
-            Reply::Failed { .. } => return,
+            Reply::Failed { .. } => {
+                self.events.push(Event::Skipped {
+                    route: route.name.clone(),
+                });
+                return;
+            }
         };
         for bus in &arrived {
             let (stn, car) = (text(bus, "lastStnId"), text(bus, "plainNo"));

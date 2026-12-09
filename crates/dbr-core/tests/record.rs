@@ -149,11 +149,6 @@ fn record_rollover_matches_python() {
     for r in &RECORDS[..3] {
         rec.push(record(*r));
     }
-    assert_eq!(
-        rec.rollover(at("2026-12-09 10:00:00")).unwrap(),
-        None,
-        "파일이 아직 없으면 넘기지 않는다"
-    );
     rec.save(at("2026-12-09 10:00:00")).unwrap();
 
     let done = rec.rollover(at("2026-12-09 10:00:05")).unwrap().unwrap();
@@ -184,6 +179,23 @@ fn record_rollover_never_overwrites_done() {
     let done = rec.rollover(at("2026-12-09 10:00:05")).unwrap().unwrap();
     assert_eq!(done, dir.join("대진여객운행기록_20261208_완료_1.xlsx"));
     assert_eq!(fs::read(&old).unwrap(), b"old");
+}
+
+#[test]
+fn record_rollover_without_live_file_keeps_past_days_only() {
+    // 첫 저장이 모두 실패해 실시간 파일이 없는 채로 날짜가 바뀜
+    let dir = temp_dir("record-no-live");
+    let mut rec = Recorder::new(&dir, at("2026-12-09 02:50:00"), None);
+    for r in RECORDS {
+        rec.push(record(r));
+    }
+    let done = rec.rollover(at("2026-12-09 10:00:00")).unwrap().unwrap();
+    assert_eq!(done, dir.join("대진여객운행기록_20261208_완료.xlsx"));
+    assert_eq!(names(&done), ["2026-12-08"]);
+    assert_eq!(rec.records(), [record(RECORDS[3])]);
+    rec.save(at("2026-12-09 10:00:00")).unwrap();
+    assert_eq!(names(rec.live_path()), ["2026-12-09"]);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
 }
 
 #[test]

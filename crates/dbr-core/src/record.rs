@@ -92,10 +92,10 @@ impl Recorder {
     /// 지난 영업일 기록이 있으면 실시간 파일을 `_완료`로 이름만 바꾸고 새 실시간 파일로 넘어간다 (원본 【6-38】).
     /// 바꾼 완료 파일 경로를 돌려준다. 이어서 [`save`](Self::save)를 불러 새 실시간 파일을 만든다.
     ///
-    /// 실시간 파일이 아직 없으면 넘기지 않는다(다음 저장 뒤에 넘김, 원본은 이때 기록을 버린다).
+    /// 첫 저장이 모두 실패해 실시간 파일이 없으면 지난 영업일 기록만으로 완료 파일을 쓴다 (원본은 이때 기록을 버린다).
     ///
     /// # Errors
-    /// 이름 바꾸기 실패(파일 사용 중 등). 아무것도 바꾸지 않으므로 다음 저장 때 다시 시도한다 (D047).
+    /// 이름 바꾸기·쓰기 실패(파일 사용 중 등). 아무것도 바꾸지 않으므로 다음 저장 때 다시 시도한다 (D047).
     pub fn rollover(&mut self, now: NaiveDateTime) -> io::Result<Option<PathBuf>> {
         let today = business_day_of(now);
         let new: BTreeSet<NaiveDate> = self
@@ -107,12 +107,21 @@ impl Recorder {
         let Some(&last) = new.last() else {
             return Ok(None);
         };
-        if !self.live.exists() {
-            return Ok(None);
-        }
         // 원본처럼 마지막 날짜 이름 하나로 봉인 (같은 이름이 있으면 _완료_n, 덮어쓰지 않음)
         let done = done_path(&self.dir, last);
-        fs::rename(&self.live, &done)?;
+        if self.live.exists() {
+            fs::rename(&self.live, &done)?;
+        } else {
+            let past: Vec<&Record> = self
+                .records
+                .iter()
+                .filter(|r| business_day(&r.time).is_some_and(|d| new.contains(&d)))
+                .collect();
+            self.write(&past, now, &done).map_err(|e| match e {
+                SaveError::Write(x) => io::Error::other(x),
+                SaveError::Locked(e) => e,
+            })?;
+        }
         self.completed.extend(new);
         let completed = &self.completed;
         self.records
@@ -128,8 +137,16 @@ impl Recorder {
     /// # Errors
     /// 쓰기 실패, 또는 실시간 파일이 열려 있어 바꾸지 못함. 기록은 남아 다음 저장 때 함께 쓴다.
     pub fn save(&mut self, now: NaiveDateTime) -> Result<(), SaveError> {
+        let records: Vec<&Record> = self.records.iter().collect();
+        self.write(&records, now, &self.live)?;
+        self.saved = self.records.len();
+        Ok(())
+    }
+
+    /// 기록을 영업일별 시트로 `dest`에 쓴다: 임시 이름에 쓴 뒤 바꾼다.
+    fn write(&self, records: &[&Record], now: NaiveDateTime, dest: &Path) -> Result<(), SaveError> {
         let mut groups: BTreeMap<String, Vec<&Record>> = BTreeMap::new();
-        for r in &self.records {
+        for &r in records {
             // 시각 형식이 틀리면 원본처럼 "Unknown" 시트 (숫자로 시작하는 날짜 뒤에 온다)
             let name =
                 business_day(&r.time).map_or_else(|| "Unknown".to_owned(), |d| d.to_string());
@@ -139,16 +156,14 @@ impl Recorder {
             groups.insert(business_day_of(now).to_string(), Vec::new());
         }
         let sheets: Vec<_> = groups.into_iter().collect();
-        let name = self.live.file_name().unwrap_or_default().to_string_lossy();
+        let name = dest.file_name().unwrap_or_default().to_string_lossy();
         let tmp = self.dir.join(format!("~저장중_{name}"));
         let result = write_live(&sheets, self.source.as_ref(), &tmp)
             .map_err(SaveError::Write)
-            .and_then(|()| fs::rename(&tmp, &self.live).map_err(SaveError::Locked));
+            .and_then(|()| fs::rename(&tmp, dest).map_err(SaveError::Locked));
         if result.is_err() {
             // 임시 파일이 안 생겼을 수도 있다
             let _ = fs::remove_file(&tmp);
-        } else {
-            self.saved = self.records.len();
         }
         result
     }

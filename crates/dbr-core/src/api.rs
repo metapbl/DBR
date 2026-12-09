@@ -71,13 +71,8 @@ pub enum Reply {
 }
 
 /// 한도 초과로 보는 응답 문구 (대문자로 비교).
-const LIMIT_PATTERNS: [&str; 5] = [
-    "TOO MANY",
-    "LIMITED NUMBER",
-    "LIMITED_NUMBER",
-    "RATE LIMIT",
-    "<HEADERCD>22</HEADERCD>",
-];
+/// 원본 목록의 `<headerCd>22</headerCd>`는 대문자로 바꾼 응답과 비교해 맞은 적이 없어 넣지 않는다.
+const LIMIT_PATTERNS: [&str; 4] = ["TOO MANY", "LIMITED NUMBER", "LIMITED_NUMBER", "RATE LIMIT"];
 
 /// 서울시 API 호출기. 인증키를 들고 있으므로 `Debug`를 두지 않는다.
 pub struct Client {
@@ -416,7 +411,20 @@ mod tests {
 
     #[test]
     fn api_one_key_over_limit_and_other_failing_does_not_warn() {
-        let (base, _) = serve(vec![header("22", "x"), Answer::Http(500, String::new())]);
+        let (base, _) = serve(vec![
+            header("22", "LIMITED NUMBER OF SERVICE REQUESTS EXCEEDS ERROR."),
+            Answer::Http(500, String::new()),
+        ]);
+        let mut c = client(&base, MAIN, BACK);
+        assert_eq!(
+            c.fetch(Endpoint::Pos1, &[]),
+            Reply::Failed { warn_limit: false }
+        );
+    }
+
+    #[test]
+    fn api_header_code_22_alone_is_not_limit() {
+        let (base, _) = serve(vec![header("22", "x"), header("22", "x")]);
         let mut c = client(&base, MAIN, BACK);
         assert_eq!(
             c.fetch(Endpoint::Pos1, &[]),
@@ -434,6 +442,8 @@ mod tests {
             Answer::Http(200, "<ServiceResult><msgHeader><headerCd>0</headerCd>".into()),
             Answer::Http(200, r#"{"ok":true}"#.into()),
             header("8", "요청 제한 시간 내 응답 없음"),
+            // 원본처럼 headerCd 22만으로는 한도 초과로 보지 않는다
+            header("22", "x"),
         ];
         for failure in failures {
             let (base, seen) = serve(vec![failure, ok(BUS)]);

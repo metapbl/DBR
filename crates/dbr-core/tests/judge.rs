@@ -294,6 +294,17 @@ fn rinf(rid: &str) -> Call {
 
 /// 노선 준비: 검색 "0"에 노선들, 나머지는 결과 없음, 노선마다 정류소·노선 정보.
 fn init(server: &Server, client: &mut Client, judge: &mut Judge, routes: &[(&str, &str)]) {
+    init_with(server, client, judge, routes, rinf);
+}
+
+/// `info`: 노선 정보(첫차·막차) 응답
+fn init_with(
+    server: &Server,
+    client: &mut Client,
+    judge: &mut Judge,
+    routes: &[(&str, &str)],
+    info: fn(&str) -> Call,
+) {
     let found: Vec<Vec<(&str, &str)>> = routes
         .iter()
         .map(|(id, name)| {
@@ -314,7 +325,7 @@ fn init(server: &Server, client: &mut Client, judge: &mut Judge, routes: &[(&str
     }
     for (id, _) in routes {
         calls.push(slst(id));
-        calls.push(rinf(id));
+        calls.push(info(id));
     }
     server.expect(calls);
     let selected: Vec<(String, String)> = routes
@@ -461,6 +472,44 @@ fn broken_xml_skips_only_that_route() {
             "서울2"
         )]
     );
+    assert!(events.contains(&Event::Skipped {
+        route: "가".into()
+    }));
+    // 다음 갱신은 계속된다: 이번에는 가 노선의 도착 조회가 깨짐 → 출발은 기록하고 건너뛴다
+    server.expect(vec![
+        pos1("R1", &[("서울1", "ST1", "20261209140100")]),
+        slst("R1"),
+        broken_pos2("R1"),
+        broken_pos2("R1"),
+        pos1("R2", &[]),
+        pos2("R2", &[]),
+    ]);
+    let events = judge.step(&mut client, at(14, 1));
+    server.check("다음 갱신");
+    assert_eq!(
+        records(&events),
+        [rec(
+            "2026-12-09 14:01:00",
+            "운행시작",
+            "A (01001)",
+            "가",
+            "서울1"
+        )]
+    );
+    assert!(events.contains(&Event::Skipped {
+        route: "가".into()
+    }));
+    assert!(!events.contains(&Event::Skipped {
+        route: "나".into()
+    }));
+}
+
+fn broken_pos2(rid: &str) -> Call {
+    call(
+        "/buspos/getBusPosByRouteSt",
+        &[("busRouteId", rid), ("startOrd", "1"), ("endOrd", "6")],
+        "<ServiceResult><msgHeader>".into(),
+    )
 }
 
 #[test]
@@ -518,4 +567,122 @@ fn closed_route_stops_polling_until_5_minutes_before_first_bus() {
     let events = judge.step(&mut client, at(4, 25));
     server.check("04:25");
     assert_eq!(records(&events).len(), 1);
+}
+
+fn closed_calls() -> Vec<Call> {
+    vec![
+        no_data("/buspos/getBusPosByRtid", &[("busRouteId", "R1")]),
+        no_data(
+            "/buspos/getBusPosByRouteSt",
+            &[("busRouteId", "R1"), ("startOrd", "1"), ("endOrd", "6")],
+        ),
+        rinf("R1"),
+    ]
+}
+
+fn on(day: u32, h: u32, m: u32) -> NaiveDateTime {
+    NaiveDate::from_ymd_opt(2026, 12, day)
+        .expect("날짜")
+        .and_hms_opt(h, m, 0)
+        .expect("시각")
+}
+
+#[test]
+fn new_day_releases_suspended_routes() {
+    let server = Server::start();
+    let mut client = server.client();
+    let mut judge = Judge::new(on(9, 23, 50));
+    init(&server, &mut client, &mut judge, &[("R1", "가")]);
+    server.expect(closed_calls());
+    let suspended = Event::Suspended {
+        route: "가".into(),
+        first: "04:30".into(),
+    };
+    assert_eq!(
+        judge.step(&mut client, on(9, 23, 50)),
+        std::slice::from_ref(&suspended)
+    );
+    server.check("23:50");
+    // 다음 날 04:25까지 정지였지만 날짜가 바뀌면 원본처럼 풀고 다시 묻는다
+    server.expect(closed_calls());
+    assert_eq!(
+        judge.step(&mut client, on(10, 0, 10)),
+        [Event::NewDay, suspended]
+    );
+    server.check("00:10");
+}
+
+#[test]
+fn unknown_first_bus_is_asked_and_bad_one_waits_30_minutes() {
+    // 노선 정보에 첫차·막차가 없으면 버스가 없을 때 첫차를 물어 그 5분 전까지 정지
+    let server = Server::start();
+    let mut client = server.client();
+    let mut judge = Judge::new(at(14, 0));
+    let empty = |rid: &str| {
+        call(
+            "/busRouteInfo/getRouteInfo",
+            &[("busRouteId", rid)],
+            ok(&[vec![("routeType", "3")]]),
+        )
+    };
+    init_with(&server, &mut client, &mut judge, &[("R1", "가")], empty);
+    let mut calls = vec![no_data("/buspos/getBusPosByRtid", &[("busRouteId", "R1")])];
+    calls.push(rinf("R1"));
+    calls.extend(closed_calls().into_iter().skip(1));
+    server.expect(calls);
+    assert_eq!(
+        judge.step(&mut client, at(14, 0)),
+        [Event::Suspended {
+            route: "가".into(),
+            first: "04:30".into(),
+        }]
+    );
+    server.check("첫차 조회");
+
+    // 첫차 형식이 틀리면 30분 정지 (로그 없음)
+    let server = Server::start();
+    let mut client = server.client();
+    let mut judge = Judge::new(at(14, 0));
+    let bad = |rid: &str| {
+        call(
+            "/busRouteInfo/getRouteInfo",
+            &[("busRouteId", rid)],
+            ok(&[vec![("firstBusTm", "9999")]]),
+        )
+    };
+    init_with(&server, &mut client, &mut judge, &[("R1", "가")], bad);
+    server.expect(closed_calls());
+    assert_eq!(judge.step(&mut client, at(14, 0)), []);
+    server.check("14:00");
+    assert_eq!(judge.step(&mut client, at(14, 29)), []);
+    server.check("14:29");
+    server.expect(closed_calls());
+    assert_eq!(judge.step(&mut client, at(14, 30)), []);
+    server.check("14:30");
+}
+
+#[test]
+fn limit_warning_reaches_caller() {
+    let server = Server::start();
+    let mut client = server.client();
+    let mut judge = Judge::new(at(14, 0));
+    init(&server, &mut client, &mut judge, &[("R1", "가")]);
+    let limit = || {
+        call(
+            "/buspos/getBusPosByRtid",
+            &[("busRouteId", "R1")],
+            "<ServiceResult><msgHeader><headerCd>22</headerCd><headerMsg>LIMITED NUMBER OF SERVICE REQUESTS EXCEEDS ERROR.</headerMsg></msgHeader></ServiceResult>".into(),
+        )
+    };
+    server.expect(vec![limit(), limit()]);
+    assert_eq!(
+        judge.step(&mut client, at(14, 0)),
+        [
+            Event::LimitWarning,
+            Event::Skipped {
+                route: "가".into()
+            }
+        ]
+    );
+    server.check("한도 초과");
 }
