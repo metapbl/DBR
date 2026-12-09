@@ -126,6 +126,8 @@ pub struct App {
     kogl: Option<egui::TextureHandle>,
     /// 라이선스 전문 폴더 (실행 파일 폴더의 licenses)
     licenses: PathBuf,
+    /// [노선 선택] 체크로 정보를 받는 중인 노선 ID
+    adding: Option<String>,
     /// 진단 측정 (`DBR_DIAG`)
     diag: Option<Diag>,
 }
@@ -328,6 +330,7 @@ impl App {
             help: None,
             kogl: None,
             licenses,
+            adding: None,
             diag,
         }
     }
@@ -381,7 +384,8 @@ impl App {
                 Update::RoutesReady { list, selected } => self.routes_ready(list, selected),
                 Update::Judge(Event::RouteLoaded(r)) => {
                     // [노선 선택] 체크로 하나 더한 노선 (노선 준비 중의 노선 정보는 RoutesReady가 끝을 알린다)
-                    if !self.ready && self.config.selected.iter().any(|(id, _)| *id == r.id) {
+                    if self.adding.as_ref() == Some(&r.id) {
+                        self.adding = None;
                         self.ready = true;
                         self.map_route = Some(r.name.clone());
                     }
@@ -448,9 +452,10 @@ impl App {
                         *stats = Some((today, yesterday));
                     }
                 }
+                // 영업일이 바뀌면 경로 표시·[파일열기]·[폴더열기]도 새 실시간 파일로 (원본 【6-8】)
+                Update::Completed { live, .. } => self.live = Some(live),
                 Update::Judge(_)
                 | Update::SaveFailed(_)
-                | Update::Completed { .. }
                 | Update::CompleteFailed(_)
                 | Update::Analyzed { .. }
                 | Update::Woke { .. }
@@ -501,7 +506,8 @@ impl App {
                     limited,
                     result,
                 } => {
-                    self.stored = result.is_ok();
+                    // 보조 키만 실패해도 메인 키는 보관소에 있으니 [삭제]를 보인다
+                    self.stored = result != Err(keys::SAVE_FAILED);
                     self.notice = result.err().map(str::to_owned);
                     let back = if keys.back.is_empty() {
                         "없음"
@@ -830,6 +836,7 @@ impl App {
         self.save_config();
         if checked {
             self.ready = false;
+            self.adding = Some(id.to_owned());
             self.note(&format!("노선 추가: [{name}] 정보 조회 중..."));
             self.send(Command::AddRoute {
                 id: id.to_owned(),

@@ -14,6 +14,8 @@ const KEY_LEN: usize = 64;
 
 /// 저장 실패 안내 (PRD F6 수용 기준 원문)
 pub const SAVE_FAILED: &str = "인증키를 OS 보관소에 저장하지 못했습니다. 이번 실행 동안만 사용하고, 다음 실행 때 다시 입력해야 합니다.";
+/// 메인 키는 저장했고 보조 키만 저장·삭제하지 못했을 때 안내 (D046)
+pub const BACK_SAVE_FAILED: &str = "보조 인증키를 OS 보관소에 반영하지 못했습니다. 메인 키는 저장됐습니다. 다음 실행 때 [인증키 입력]에서 보조 키를 다시 확인하세요.";
 /// 시작 때 읽기 실패 안내 (D046, 저장 실패와 같은 취지)
 pub const LOAD_FAILED: &str = "OS 보관소에서 인증키를 읽지 못했습니다. [설정] → [인증키 입력]에서 다시 입력하면 이번 실행 동안 사용합니다.";
 /// 삭제 실패 안내
@@ -77,17 +79,16 @@ pub fn load(store: &impl Store) -> (Keys, Option<&'static str>) {
     }
 }
 
-/// 저장. 빈 보조 키는 보관소에서 지운다. 실패하면 [`SAVE_FAILED`] 안내 (키는 메모리에만, D046).
+/// 저장. 빈 보조 키는 보관소에서 지운다. 메인 키를 못 쓰면 [`SAVE_FAILED`](키는 메모리에만, D046),
+/// 보조 키만 못 쓰면 [`BACK_SAVE_FAILED`](메인 키는 보관소에 있다).
 pub fn save(store: &impl Store, keys: &Keys) -> Result<(), &'static str> {
-    let back = if keys.back.is_empty() {
+    store.set(MAIN, &keys.main).map_err(|()| SAVE_FAILED)?;
+    if keys.back.is_empty() {
         store.delete(BACK)
     } else {
         store.set(BACK, &keys.back)
-    };
-    store
-        .set(MAIN, &keys.main)
-        .and(back)
-        .map_err(|()| SAVE_FAILED)
+    }
+    .map_err(|()| BACK_SAVE_FAILED)
 }
 
 /// [삭제] (D045): 메인·보조 모두 지운다.
@@ -141,11 +142,12 @@ mod tests {
 
     use super::*;
 
-    /// 가짜 보관소. `broken`이면 모든 조작이 실패한다.
+    /// 가짜 보관소. `broken`이면 모든 조작이, `broken_back`이면 보조 키 쓰기·지우기가 실패한다.
     #[derive(Default)]
     struct Fake {
         items: RefCell<HashMap<String, String>>,
         broken: bool,
+        broken_back: bool,
     }
 
     impl Store for Fake {
@@ -156,7 +158,7 @@ mod tests {
             Ok(self.items.borrow().get(user).cloned())
         }
         fn set(&self, user: &str, value: &str) -> Result<(), ()> {
-            if self.broken {
+            if self.broken || (self.broken_back && user == BACK) {
                 return Err(());
             }
             self.items
@@ -165,7 +167,7 @@ mod tests {
             Ok(())
         }
         fn delete(&self, user: &str) -> Result<(), ()> {
-            if self.broken {
+            if self.broken || (self.broken_back && user == BACK) {
                 return Err(());
             }
             self.items.borrow_mut().remove(user);
@@ -262,6 +264,17 @@ mod tests {
                 "인증키를 OS 보관소에 저장하지 못했습니다. 이번 실행 동안만 사용하고, 다음 실행 때 다시 입력해야 합니다."
             )
         );
+        // 보조 키만 실패 → 메인 키는 보관소에 있다 (다음 실행 때 읽힘)
+        let half = Fake {
+            broken_back: true,
+            ..Fake::default()
+        };
+        let both = Keys {
+            main: key('k'),
+            back: key('b'),
+        };
+        assert_eq!(save(&half, &both), Err(BACK_SAVE_FAILED));
+        assert_eq!(load(&half).0.main, both.main);
         // 시작 때 읽기 실패 → 키 없이 안내
         assert!(load(&store) == (Keys::default(), Some(LOAD_FAILED)));
         assert!(LOAD_FAILED.contains("OS 보관소") && LOAD_FAILED.contains("이번 실행 동안"));
