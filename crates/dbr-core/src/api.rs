@@ -240,6 +240,7 @@ impl Client {
         let Ok(mut response) = request.call() else {
             return KeyCheck::Error;
         };
+        let status = response.status().as_u16();
         let Ok(text) = response.body_mut().read_to_string() else {
             return KeyCheck::Error;
         };
@@ -248,7 +249,9 @@ impl Client {
         if LIMIT_PATTERNS.iter().any(|p| upper.contains(p)) {
             return KeyCheck::Limit;
         }
-        if REJECT_PATTERNS.iter().any(|p| upper.contains(p)) {
+        // 2026-12 서버는 등록되지 않은 키에 HTTP 401 JSON("유효하지 않은 서비스키입니다")을 준다.
+        // 원본은 이를 "오류: …"로 보였지만 F6 수용 기준대로 미등록으로 본다
+        if status == 401 || REJECT_PATTERNS.iter().any(|p| upper.contains(p)) {
             return KeyCheck::Rejected;
         }
         match parse(&text).map(|doc| doc.header_cd.trim().to_owned()) {
@@ -683,10 +686,11 @@ mod tests {
             Answer::Http(500, "SERVICE KEY IS NOT REGISTERED ERROR.".into()),
             Answer::Http(200, "<r><headerCd>22</headerCd><headerMsg>LIMITED NUMBER OF SERVICE REQUESTS EXCEEDS ERROR.</headerMsg></r>".into()),
             Answer::Http(200, "plain".into()),
+            Answer::Http(401, r#"{"error":"Unauthorized","message":"유효하지 않은 서비스키입니다: 등록되지 않은 서비스키","status":401}"#.into()),
             Answer::Hang,
         ]);
         let mut c = client(&base, "", "");
-        let got: Vec<KeyCheck> = (0..8).map(|_| c.check_key(MAIN)).collect();
+        let got: Vec<KeyCheck> = (0..9).map(|_| c.check_key(MAIN)).collect();
         assert_eq!(
             got,
             [
@@ -698,11 +702,12 @@ mod tests {
                 KeyCheck::Rejected,
                 KeyCheck::Limit,
                 KeyCheck::Error,
+                KeyCheck::Rejected,
                 KeyCheck::Error,
             ]
         );
-        // 응답을 받은 7번만 센다
-        assert_eq!(c.stats_today, [0, 0, 0, 0, 7]);
+        // 응답을 받은 8번만 센다
+        assert_eq!(c.stats_today, [0, 0, 0, 0, 8]);
         let first = seen.lock().unwrap()[0].clone();
         assert!(
             first.starts_with("/api/rest/busRouteInfo/getBusRouteList?ServiceKey="),

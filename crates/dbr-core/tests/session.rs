@@ -486,3 +486,38 @@ fn runs_on_its_own_thread() {
     handle.join().expect("작업 스레드");
     assert_eq!(rows(&live), 1);
 }
+
+#[test]
+fn check_keys_skips_empty_back_key() {
+    use dbr_core::api::{Endpoint, KeyCheck};
+    let server = Server::start();
+    let mut rig = Rig::new(&server, "check_keys");
+    rig.session.command(Command::CheckKeys {
+        main: "M".into(),
+        back: String::new(),
+    });
+    rig.session.command(Command::CheckKeys {
+        main: "M".into(),
+        back: "B".into(),
+    });
+    let results: Vec<_> = rig
+        .take()
+        .into_iter()
+        .filter_map(|u| {
+            if let Update::KeysChecked { main, back } = u {
+                Some((main, back))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        results,
+        [
+            (KeyCheck::Valid, None),
+            (KeyCheck::Valid, Some(KeyCheck::Valid))
+        ]
+    );
+    assert_eq!(server.count("getBusRouteList"), 3);
+    assert_eq!(rig.session.client().stats_today[Endpoint::Srch as usize], 3);
+}

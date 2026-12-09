@@ -68,9 +68,12 @@ pub fn lines(update: &Update) -> Vec<String> {
             .into(),
         ],
         // 원본은 확인 창 (화면이 띄운다), 중지 줄은 중지를 누른 화면이 쓴다
-        Update::NotReady | Update::NoRoutes | Update::StartFailed(_) | Update::Stopped => {
-            Vec::new()
-        }
+        // 인증키 확인 결과는 인증키 창이 보인다
+        Update::NotReady
+        | Update::NoRoutes
+        | Update::StartFailed(_)
+        | Update::Stopped
+        | Update::KeysChecked { .. } => Vec::new(),
     }
 }
 
@@ -289,6 +292,10 @@ mod tests {
             Update::ScheduleReached {
                 start: false,
                 applied: false,
+            },
+            Update::KeysChecked {
+                main: dbr_core::api::KeyCheck::Rejected,
+                back: Some(dbr_core::api::KeyCheck::Code("8".into())),
             },
         ]
     }

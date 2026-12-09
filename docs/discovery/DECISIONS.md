@@ -69,6 +69,7 @@
 | D062 | 2026-12-09 | build | 계획 2 의존성: keyring(D032), keepawake(D044), egui_extras+image(PNG). ini·폴더 열기는 표준 라이브러리로 직접. | [AI]→[U] | - | ini 크레이트 (키 몇 개, configparser 규칙만 필요) | confirmed |
 | D063 | 2026-12-09 | build | D060 대체표에 ⏰→`[예약]` 추가. ⏰(U+23F0)은 기본이 컬러 이모지라 F11 "컬러 이모지 없음"에 걸린다. ▶·■·⚙은 기본이 단색 글자라 그대로. | [AI] | - | ⏰ 그대로 (컬러로 보임) | confirmed |
 | D064 | 2026-12-09 | build | D061 수정: 창 위치·크기는 ini `window` 대신 eframe 저장 기능(`persistence`)으로 실행 파일 폴더 `DJ_Bus_Window.ron`에. eframe이 모니터 목록에 맞춰 복원(Windows는 가까운 모니터로, macOS는 화면 밖이면 버림)하므로 직접 판정하지 않는다. ini `theme`은 그대로. | [AI]→[U] | - | ini `window` + 직접 화면 판정 (macOS 모니터 목록을 직접 얻어야 함) | confirmed |
+| D065 | 2026-12-09 | build | 인증키 확인에서 HTTP 401을 '등록되지 않은 인증키'로 본다. 2026-12 서버는 미등록 키에 401 JSON(`유효하지 않은 서비스키입니다: 등록되지 않은 서비스키`)을 주고, 원본 `_test_key`는 이를 XML로 못 읽어 `오류: …`로 보였다. F6 수용 기준(미등록→빨간 글씨 문구)을 따른다. | [AI] | - | 원본처럼 오류로 보임 | confirmed |
 
 ## 다시 열지 않기 규칙
 버린 안이 적힌 `confirmed` 결정은 새 사실이 없으면 다시 제안하지 않는다.

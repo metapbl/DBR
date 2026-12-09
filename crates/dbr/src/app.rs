@@ -1,6 +1,7 @@
 //! 메인 창: 메뉴, 기록 표, 로그, 작업 스레드와 주고받기 (원본 【6-1】【6-3】~【6-6】, F11).
 //!
-//! 화면 스레드는 네트워크·파일 작업을 하지 않는다: 노선 조회·저장·ini 쓰기는 모두 작업 스레드 명령으로 (D025).
+//! 화면 스레드는 네트워크·파일 작업을 하지 않는다: 노선 조회·저장·ini 쓰기는 작업 스레드 명령으로,
+//! OS 보관소 쓰기·지우기는 짧은 스레드로 (D025).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -10,16 +11,18 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 
 use chrono::Local;
-use dbr_core::api::{BASE_URL, Client, TIMEOUT};
+use dbr_core::api::{BASE_URL, Client, KeyCheck, TIMEOUT};
 use dbr_core::config::{Config, Theme};
 use dbr_core::judge::{CORP_NAME, Event};
 use dbr_core::session::{Command, Session, Settings, Update};
 use eframe::egui::{
-    self, Align, CentralPanel, FontData, FontDefinitions, FontFamily, FontId, Key,
-    KeyboardShortcut, Layout, MenuBar, Modifiers, Panel, RichText, ScrollArea, TextStyle,
+    self, Align, CentralPanel, FontData, FontDefinitions, FontFamily, FontId, Id, Key,
+    KeyboardShortcut, Layout, MenuBar, Modal, Modifiers, Panel, RichText, ScrollArea, TextStyle,
     ThemePreference, Ui,
 };
 
+use crate::dialogs::{KeyAction, KeyDialog};
+use crate::keys::{self, Keys, Verdict};
 use crate::log::Log;
 
 /// 가장 작은 글자 크기: 9pt (96dpi에서 12px, F11)
@@ -56,6 +59,7 @@ struct Row {
 }
 
 pub struct App {
+    ctx: egui::Context,
     config_path: PathBuf,
     config: Config,
     commands: Sender<Command>,
@@ -73,13 +77,34 @@ pub struct App {
     map_route: Option<String>,
     departs: Vec<Row>,
     arrives: Vec<Row>,
-    /// 인증키가 있다 (작업 6에서 OS 보관소로 채운다)
-    has_key: bool,
+    /// 지금 쓰는 인증키 (OS 보관소에 못 넣었으면 메모리에만, D046)
+    keys: Keys,
+    /// OS 보관소에 키가 있다 ([삭제]를 보인다)
+    stored: bool,
+    key_dialog: Option<KeyDialog>,
+    /// 보관소 조작 스레드의 결과
+    vault: (Sender<Vault>, Receiver<Vault>),
+    /// 확인만 있는 안내창 (D046)
+    notice: Option<&'static str>,
+}
+
+/// OS 보관소 조작 결과
+enum Vault {
+    Saved {
+        keys: Keys,
+        limited: bool,
+        result: Result<(), &'static str>,
+    },
+    Deleted(Result<(), &'static str>),
 }
 
 impl App {
     fn recording(&self) -> bool {
         self.live.is_some()
+    }
+
+    fn has_key(&self) -> bool {
+        !self.keys.main.is_empty()
     }
 
     pub fn new(
@@ -88,6 +113,7 @@ impl App {
         config_path: PathBuf,
         config: Config,
         fonts: Option<FontDefinitions>,
+        (keys, notice): (Keys, Option<&'static str>),
     ) -> Self {
         let ctx = cc.egui_ctx.clone();
         let mut log = Log::default();
@@ -104,7 +130,7 @@ impl App {
         let (tx, updates) = mpsc::channel();
         let repaint = ctx.clone();
         let session = Session::new(
-            Client::new(BASE_URL, "", "", TIMEOUT),
+            Client::new(BASE_URL, &keys.main, &keys.back, TIMEOUT),
             Settings {
                 dir,
                 program: format!("DJ_Bus_Drive_Recorder v{}", env!("CARGO_PKG_VERSION")),
@@ -127,6 +153,7 @@ impl App {
         );
         let _ = commands.send(Command::LoadRoutes(config.selected.clone()));
         Self {
+            ctx,
             config_path,
             config,
             commands,
@@ -140,7 +167,11 @@ impl App {
             map_route: None,
             departs: Vec::new(),
             arrives: Vec::new(),
-            has_key: false,
+            stored: !keys.main.is_empty(),
+            keys,
+            key_dialog: None,
+            vault: mpsc::channel(),
+            notice,
         }
     }
 
@@ -163,6 +194,9 @@ impl App {
     fn handle_updates(&mut self) {
         while let Ok(update) = self.updates.try_recv() {
             self.log.update(Local::now().time(), &update);
+            if let Update::KeysChecked { main, back } = &update {
+                self.keys_checked(main, back.as_ref());
+            }
             match update {
                 Update::RoutesReady { list, selected } => {
                     self.route_list = list;
@@ -210,7 +244,111 @@ impl App {
                 | Update::Analyzed { .. }
                 | Update::Woke { .. }
                 | Update::ConfigFailed(_)
+                | Update::KeysChecked { .. }
                 | Update::ScheduleReached { .. } => {}
+            }
+        }
+    }
+
+    /// 인증키 확인 결과 (원본 `_on_verified`). 통과하면 보관소에 쓰는 스레드를 띄운다.
+    fn keys_checked(&mut self, main: &KeyCheck, back: Option<&KeyCheck>) {
+        // 창을 닫았으면 버린다 (원본 `if not dlg.isVisible()`)
+        let Some(dialog) = self.key_dialog.as_mut().filter(|d| d.checking()) else {
+            return;
+        };
+        match keys::verdict(main, back) {
+            Verdict::Refuse(message) => dialog.refuse(message),
+            Verdict::Accept { limited } => {
+                dialog.saving();
+                let keys = dialog.keys();
+                self.in_background(move || {
+                    let result = keys::save(&keys::Os, &keys);
+                    Vault::Saved {
+                        keys,
+                        limited,
+                        result,
+                    }
+                });
+            }
+        }
+    }
+
+    /// OS 보관소 조작을 화면 스레드 밖에서 (macOS 키체인은 허용 창을 띄울 수 있다)
+    fn in_background(&self, job: impl FnOnce() -> Vault + Send + 'static) {
+        let tx = self.vault.0.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+            ctx.request_repaint();
+        });
+    }
+
+    fn handle_vault(&mut self) {
+        while let Ok(done) = self.vault.1.try_recv() {
+            match done {
+                Vault::Saved {
+                    keys,
+                    limited,
+                    result,
+                } => {
+                    self.stored = result.is_ok();
+                    self.notice = result.err();
+                    let back = if keys.back.is_empty() {
+                        "없음"
+                    } else {
+                        "설정됨"
+                    };
+                    self.use_keys(keys);
+                    self.note(&format!("인증키 등록 완료 (메인: 설정됨, 보조: {back})"));
+                    // 새 키로 노선을 다시 조회 (기록 중이 아닐 때만, 원본 【6-18】)
+                    if !self.recording() {
+                        self.ready = false;
+                        self.note(&format!("{CORP_NAME} 노선목록 조회 중..."));
+                        self.send(Command::LoadRoutes(self.config.selected.clone()));
+                    }
+                    if limited {
+                        self.note("[경고] 일부 키가 한도초과 상태입니다 (유효)");
+                    }
+                }
+                Vault::Deleted(result) => {
+                    self.stored = result.is_err();
+                    self.notice = result.err();
+                    self.use_keys(Keys::default());
+                    self.note("인증키 삭제 완료");
+                }
+            }
+            self.key_dialog = None;
+        }
+    }
+
+    fn use_keys(&mut self, keys: Keys) {
+        self.send(Command::SetKeys {
+            main: keys.main.clone(),
+            back: keys.back.clone(),
+        });
+        self.keys = keys;
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        if let Some(dialog) = &mut self.key_dialog {
+            match dialog.show(ctx) {
+                KeyAction::None => {}
+                KeyAction::Check => {
+                    let Keys { main, back } = dialog.keys();
+                    self.send(Command::CheckKeys { main, back });
+                }
+                KeyAction::Delete => self.in_background(|| Vault::Deleted(keys::delete(&keys::Os))),
+                KeyAction::Close => self.key_dialog = None,
+            }
+        }
+        if let Some(text) = self.notice {
+            let response = Modal::new(Id::unique("notice")).show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.label(text);
+                ui.button("확인").clicked()
+            });
+            if response.inner || response.should_close() {
+                self.notice = None;
             }
         }
     }
@@ -291,7 +429,7 @@ impl App {
     }
 
     fn record_menu(&mut self, ui: &mut Ui) {
-        let can_start = self.ready && self.has_key;
+        let can_start = self.ready && self.has_key();
         let toggle = if self.recording() {
             "기록 중지"
         } else {
@@ -321,8 +459,13 @@ impl App {
     }
 
     fn settings_menu(&mut self, ui: &mut Ui) {
-        // 인증키(작업 6)·갱신주기·운행 횟수(작업 7) 창은 뒤에서 붙인다
-        for item in &MENU_SETTINGS[..3] {
+        if ui.button(MENU_SETTINGS[0]).clicked() {
+            // 기록 중에는 [삭제]를 숨긴다 (기록하던 키를 없애지 않으려고)
+            let can_delete = self.stored && !self.recording();
+            self.key_dialog = Some(KeyDialog::new(&self.keys, can_delete));
+        }
+        // 갱신주기·운행 횟수 창은 작업 7
+        for item in &MENU_SETTINGS[1..3] {
             ui.add_enabled(false, egui::Button::new(*item));
         }
         ui.separator();
@@ -337,10 +480,10 @@ impl App {
             self.note(&format!("⚙ 엑셀 출처 표시 시트 추가: {state}"));
         }
         // 원본: 인증키가 없으면 켤 수 없다
-        let mut autostart = self.config.autostart && self.has_key;
+        let mut autostart = self.config.autostart && self.has_key();
         if ui
             .add_enabled(
-                self.has_key,
+                self.has_key(),
                 egui::Checkbox::new(&mut autostart, MENU_SETTINGS[4]),
             )
             .changed()
@@ -463,8 +606,9 @@ fn record_table(ui: &mut Ui, id: &str, title: &str, rows: &[Row]) {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.handle_updates();
+        self.handle_vault();
         if ui.input_mut(|i| i.consume_shortcut(&RECORD_KEY))
-            && (self.recording() || (self.ready && self.has_key))
+            && (self.recording() || (self.ready && self.has_key()))
         {
             self.toggle_record();
         }
@@ -494,6 +638,8 @@ impl eframe::App for App {
                 ui.heading(route);
             }
         });
+        let ctx = self.ctx.clone();
+        self.dialogs(&ctx);
     }
 
     fn persist_egui_memory(&self) -> bool {

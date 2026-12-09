@@ -1,7 +1,9 @@
 //! 대진여객 버스 운행기록 수집 프로그램 (Rust판) 실행 파일.
 
 mod app;
+mod dialogs;
 mod images;
+mod keys;
 mod log;
 
 use std::path::PathBuf;
@@ -32,10 +34,21 @@ fn main() -> eframe::Result {
     let config_path = dir.join("DJ_Bus_Config.ini");
     let config = Config::load(&config_path);
     let fonts = app::load_fonts();
+    // OS 보관소 읽기 실패는 키 없이 시작하고 창에서 안내 (D046)
+    let keys = keys::load(&keys::Os);
     eframe::run_native(
         &title,
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, dir, config_path, config, fonts)))),
+        Box::new(move |cc| {
+            Ok(Box::new(app::App::new(
+                cc,
+                dir,
+                config_path,
+                config,
+                fonts,
+                keys,
+            )))
+        }),
     )
 }
 

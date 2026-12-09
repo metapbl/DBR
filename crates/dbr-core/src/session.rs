@@ -12,7 +12,7 @@ use std::time::Duration;
 use chrono::{NaiveDateTime, TimeDelta};
 
 use crate::analyze::{AnalyzeError, RouteRules};
-use crate::api::Client;
+use crate::api::{Client, KeyCheck};
 use crate::config::{Config, ConfigError};
 use crate::judge::{Event, Judge};
 use crate::record::{Recorder, SaveError, spawn_analysis};
@@ -22,6 +22,11 @@ use crate::xlsx::Source;
 pub enum Command {
     /// 노선 준비 (시작 때, 인증키를 바꾼 뒤). 기록할 노선 (ID, 이름)
     LoadRoutes(Vec<(String, String)>),
+    /// 인증키 확인 (원본 【6-18】 `_test_key`, 메인→보조). 빈 보조 키는 부르지 않는다
+    CheckKeys {
+        main: String,
+        back: String,
+    },
     SetKeys {
         main: String,
         back: String,
@@ -94,6 +99,11 @@ pub enum Update {
     },
     /// ini를 저장하지 못했다 (원본은 조용히 넘어감, D047 경고)
     ConfigFailed(ConfigError),
+    /// [`Command::CheckKeys`] 결과. 보조 키가 비었으면 `back`은 `None`
+    KeysChecked {
+        main: KeyCheck,
+        back: Option<KeyCheck>,
+    },
     /// 예약 시각이 되었다. `applied`: 시작(중지)했으면 true, 이미 기록 중(중지됨)이라 예약만 풀었으면 false
     ScheduleReached {
         start: bool,
@@ -195,6 +205,11 @@ impl Session {
                     list: self.judge.route_list().to_vec(),
                     selected,
                 });
+            }
+            Command::CheckKeys { main, back } => {
+                let main = self.client.check_key(&main);
+                let back = (!back.is_empty()).then(|| self.client.check_key(&back));
+                self.send(Update::KeysChecked { main, back });
             }
             Command::SetKeys { main, back } => self.client.set_keys(&main, &back),
             Command::AddRoute { id, name } => {
