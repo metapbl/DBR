@@ -1,0 +1,51 @@
+# 계획 1 — 기반과 핵심 엔진 (화면 없음)
+Status: active | Started: 2026-12-09 | Source: PRD F2, F3, F6(API 부분), §1 성공 기준 (D004, D009, D021, D022, D024~D027, D030, D033, D043, D047, D053)
+
+목표: 파이썬 마지막판 v1.61을 내고, 파이썬판의 속도 기준을 잰다. Rust 작업 공간을 만들고, 화면 없는 `dbr-core`가 같은 입력에서 파이썬판과 같은 기록을, 같은 `_완료` 파일에서 v2.4와 셀 단위로 같은 `_분석완료`를 만든다는 것을 자동 테스트로 보인다.
+구조:
+- `DJ_Bus_Drive_Recorder_v1_60.py` → v1.61 (갱신 주기 저장만)
+- `Cargo.toml`(작업 공간), `rust-toolchain.toml`, `clippy.toml` — rustarche 템플릿
+- `crates/dbr-core/src/` — `day.rs`(영업일·파일 이름), `analyze.rs`(분석), `xlsx.rs`(엑셀 읽기·쓰기), `judge.rs`(판정), `record.rs`(실시간 저장·완료 전환), `api.rs`(서울시 API)
+- `crates/dbr/src/main.rs` — 빈 egui 창 (계획 2에서 채움)
+- `crates/dbr-core/tests/fixtures/` — 기준 파일(골든). `tools/` — 파이썬 기준 생성 스크립트
+전체 제약: 동작은 원본 【번호】 그대로(D012). 원본의 오류 경로는 `Result`로 옮긴다(unwrap 금지). 인증키는 로그·오류·테스트 출력에 안 나온다(D014). 커밋은 작업당 1개, main(D053).
+테스트 경계: `dbr-core`의 공개 함수 — `analyze_day_file(완료 경로, 규칙) -> 분석완료 파일`, `Judge::step(응답들, 시각) -> 기록들`, `Recorder::save/rollover`. 기준 값은 파이썬판·v2.4가 만든 파일에서 온다(코드에서 계산하지 않는다).
+
+## 작업
+- [x] 1. 파이썬 v1.61: 갱신 주기를 ini [options] refresh_interval에 저장·복원, APP_VERSION "1.61" — `DJ_Bus_Drive_Recorder_v1_60.py > _ask_interval, _load_config, _save_config` (D021, D022)
+  - 확인: `file DJ_Bus_Drive_Recorder_v1_60.py` → CRLF 유지, diff는 해당 함수만 | 기기: 주기 40으로 바꾸고 재실행 → 40초로 시작, ini 값을 abc·5로 바꾸고 재실행 → 25초
+  - 기기 확인 통과 뒤 exe 빌드(먼저 물음)와 `v1.61` 태그
+  - 결과: 2026-12-09 통과 — 4항목 모두 예(.venv에서 .py 실행). 자체 시험: 설정 함수만 떼어 40 저장·복원, abc·5·빈값·없음→25 확인
+- [ ] 2. 파이썬판 속도 기준 측정 — `tools/measure_python.md`(측정 방법), PRD §1 숫자 확정 (D009) (after: 1)
+  - 확인: 기기: v1.61 exe를 5회 실행해 창 표시·노선목록 활성 시간(초시계 또는 화면 녹화 프레임), 기록 중 창 크기 바꾸기·메뉴 열기 때 멈춤 → 중앙값을 PRD §1에 기록(PRD 변경 절차)
+- [ ] 3. Rust 뼈대: 작업 공간, `dbr-core`·`dbr`, 툴체인 1.100, lint, finish.ps1에 clippy 등록 — rustarche templates (D024, D027)
+  - 확인: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --config 'build.warnings="deny"'`, `cargo test --workspace` 모두 종료 코드 0. 틀린 코드를 심어 답을 끝내면 finish 훅이 오류를 돌려준다(시험 뒤 되돌림)
+- [ ] 4. 분석 기준 파일 준비: `Data/Original data`의 `_완료` 3일치(평일·주말·교대 있는 날)를 fixtures로 복사하고, 대진여객운행분석기 v2.4로 `_분석완료`를 만들어 함께 둔다 — `tools/make_analysis_golden.py` (D004) (after: 3)
+  - 확인: 스크립트를 두 번 돌려 결과 파일의 셀 값·수식·서식이 같다(v2.4 결과가 재현됨) | 커밋 전 사용자에게 고른 3일을 보여 줌(차량번호 포함, 공개 데이터, 보안 정책 §3)
+- [ ] 5. 영업일·파일 이름 규칙 — `dbr-core/src/day.rs > business_day, done_name, analysis_name, temp_name` (F3) (after: 3)
+  - 확인: 실패하는 테스트 먼저 → `cargo test -p dbr-core day` 통과: 02:59→전날·03:00→그날, `_완료`가 있으면 `_완료_1`·`_완료_2`, 임시 이름 `~분석중_`
+- [ ] 6. `_완료` 읽기와 분석 값 계산(운행/휴식 시간, 교대, 불법 판정) — `dbr-core/src/analyze.rs`, `xlsx.rs > read_done` (F3, D004) (after: 4, 5)
+  - 확인: `cargo test -p dbr-core analyze_values` — 3일치 각 시트의 셀 값·수식 문자열이 v2.4 결과와 같다. 운행 횟수 0인 노선은 H열 없음(F8)
+- [ ] 7. `_분석완료` 서식: 열 폭(B=18, G=13), 숫자 형식 `@" (n회)"`, 조건부 서식, 시트 순서 — `xlsx.rs > write_analysis` (D004) (after: 6)
+  - 확인: `cargo test -p dbr-core analyze_format` — 서식·열 폭·조건부 서식까지 v2.4 결과와 같다. 분석 도중 실패하면 임시 파일이 지워지고 `_분석완료`가 없다
+- [ ] 8. 판정 기준 데이터: API 응답 기록 스크립트와 파이썬 판정 재생 하네스 — `tools/capture_api.py`(키는 환경 변수, 저장 안 함), `tools/replay_python_judge.py` (F2, D043) (after: 3)
+  - 확인: 기기: 사용자가 자기 키로 기록 스크립트를 운행 시간대 2시간 이상 실행 → XML 응답 묶음이 fixtures에 생기고 파일에 키가 없다(`grep`으로 확인) | 재생 하네스를 두 번 돌려 기대 기록이 같다
+- [ ] 9. 판정 — `dbr-core/src/judge.rs > Judge::step` (출발 1~4번째 정류소, 30분 중복, 종점 도착, 운행 중 버스 등록, POS 정지, 상한 D030) (F2) (after: 8)
+  - 확인: `cargo test -p dbr-core judge` — 재생 결과가 파이썬 기대 기록과 행 단위로 같다. dataTm 없음→현재 시각, 깨진 XML→그 노선만 건너뜀, 30분 지난 중복 방지 기록은 지워짐
+- [ ] 10. 실시간 저장·완료 전환 — `dbr-core/src/record.rs > Recorder::save, rollover` (날짜별 시트+출처 시트, 엑셀이 열려 있으면 건너뛰고 다음에 재시도, 이름 바꾸기 실패, 완료 뒤 분석은 별도 스레드) (F3, F9 출처 시트, D047) (after: 5, 7)
+  - 확인: `cargo test -p dbr-core record` — 파일 잠금 흉내로 저장 건너뜀→다음 저장에 빠진 기록 포함, 기존 `_완료`를 덮어쓰지 않음, 같은 기록으로 만든 실시간 파일이 파이썬판 파일과 시트·열 폭·값이 같다
+- [ ] 11. 서울시 API 클라이언트 — `dbr-core/src/api.rs` (5종 호출, 메인→보조 키, 한도 초과 처리, 경고 하루 1회, https 시험) (F6 API 부분, D033) (after: 3)
+  - 확인: `cargo test -p dbr-core api` — 가짜 서버로 키 전환·한도 초과·타임아웃, 오류 메시지에 키가 없음 | 기기: https로 실제 1회 호출 → 되면 https 기본, 안 되면 http 유지하고 보안 정책 §2에 기록
+- [ ] 12. 수용 — 이 계획의 F2·F3 수용 기준 전체와 성공 기준 "같은 입력이면 기록·_분석완료가 같다"
+  - 확인: `cargo test --workspace` 통과(기준 120초 이내) | 기기: 없음(화면은 계획 2)
+  - 명세 검토: 맥락 없는 서브에이전트에게 이 파일, PRD F2·F3·F6, `git diff {시작 커밋}..`을 주고 빠진 것·요청 없이 더한 것·잘못 구현한 것을 받는다
+
+## 이후 계획 (이번 계획 밖)
+- 계획 2 — 화면: F1, F4, F5, F6(창·keyring·삭제), F7(절전 방지 포함), F8, F9, F10, F11, 저상 아이콘 생성 스크립트·이미지 파일화(D051, D052)
+- 계획 3 — 교체: README 재편·캡처·GIF(D040, D041), 배포 zip(Windows·macOS), 나란히 하루 기록 비교, v2.0-beta
+
+## 자체 검토
+- 빠진 PRD 기능: 이번 계획은 F2·F3·F6(API)만. 나머지는 계획 2·3에 배정 (위 목록)
+- 테스트로 못 바꾼 수용 기준: F2 "같은 응답 → 같은 기록"은 실제 응답 기록이 필요해 작업 8의 기기 단계(사용자 키로 수집)에 기댄다. https 가능 여부는 실제 호출로만 확인
+- 순서: 1→2, 3→(4,5,8,11), (4,5)→6→7, 8→9, (5,7)→10, 모두→12
+- 특성 테스트: 원본 코드를 고치는 작업은 1뿐이고 동작 추가라 기존 동작은 기기 확인으로 고정. Rust 쪽은 작업 4·8의 기준 파일이 원본 동작을 고정한다

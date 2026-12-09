@@ -260,7 +260,7 @@ except ImportError:
 # 【2-1】 프로그램 버전 상수 (APP_VERSION)
 # ══════════════════════════════════════════════════════════
 APP_NAME = "대진여객 버스 운행기록 수집 프로그램"
-APP_VERSION = "1.60"
+APP_VERSION = "1.61"
 APP_TITLE = f"{APP_NAME} v{APP_VERSION}"
 
 # 엑셀 "출처 및 수집방법" 시트 생성 기본값 (실제 on/off는 [옵션] 메뉴 / DJ_Bus_Config.ini 로 관리)
@@ -2113,6 +2113,13 @@ class DJBusRecorder(QMainWindow):
                 self.opt_autostart = _ini_str_to_bool(cfg.get("options", "autostart"))
             if cfg.has_option("options", "source_sheet"):
                 self.opt_source_sheet = _ini_str_to_bool(cfg.get("options", "source_sheet"))
+            # 갱신 주기: 없거나 숫자가 아니거나 10 미만이면 기본 25초 유지 (값 오류가 아래 설정 읽기를 막지 않게 따로 처리)
+            try:
+                v = int(cfg.get("options", "refresh_interval", fallback="25"))
+                if v >= 10:
+                    self.refresh_interval = v
+            except ValueError:
+                pass
             # [routes] selected = 노선ID:노선명,노선ID:노선명,...
             for item in cfg.get("routes", "selected", fallback="").split(","):
                 rid, _, rnm = item.strip().partition(":")
@@ -2148,6 +2155,7 @@ class DJBusRecorder(QMainWindow):
             cfg["options"] = {}
         cfg["options"]["autostart"] = _bool_to_ini(self.opt_autostart)
         cfg["options"]["source_sheet"] = _bool_to_ini(self.opt_source_sheet)
+        cfg["options"]["refresh_interval"] = str(self.refresh_interval)
         if "routes" not in cfg:
             cfg["routes"] = {}
         cfg["routes"]["selected"] = ",".join(f"{rid}:{rnm}" for rid, rnm in self.selected_routes.items())
@@ -3360,6 +3368,7 @@ class DJBusRecorder(QMainWindow):
                 QMessageBox.warning(dlg, "알림", "갱신주기는 10초 이상이어야 합니다.")
                 return
             self.refresh_interval = v
+            self._save_config()
             self.log(f"갱신주기가 {v}초로 변경되었습니다.")
             dlg.accept()
         bb.accepted.connect(ok)
