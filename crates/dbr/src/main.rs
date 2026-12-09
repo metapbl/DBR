@@ -5,6 +5,7 @@ mod dialogs;
 mod images;
 mod keys;
 mod log;
+mod theme;
 
 use std::path::PathBuf;
 

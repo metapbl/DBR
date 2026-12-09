@@ -16,9 +16,9 @@ use dbr_core::config::{Config, Theme};
 use dbr_core::judge::{CORP_NAME, Event};
 use dbr_core::session::{Command, Session, Settings, Update};
 use eframe::egui::{
-    self, Align, CentralPanel, FontData, FontDefinitions, FontFamily, FontId, Id, Key,
-    KeyboardShortcut, Layout, MenuBar, Modal, Modifiers, Panel, RichText, ScrollArea, TextStyle,
-    ThemePreference, Ui,
+    self, Align, CentralPanel, Color32, CornerRadius, FontData, FontDefinitions, FontFamily,
+    FontId, Id, Key, KeyboardShortcut, Layout, MenuBar, Modal, Modifiers, Panel, RichText,
+    ScrollArea, Stroke, TextStyle, ThemePreference, Ui,
 };
 
 use crate::dialogs::{
@@ -27,6 +27,7 @@ use crate::dialogs::{
 use crate::images;
 use crate::keys::{self, Keys, Verdict};
 use crate::log::Log;
+use crate::theme::{self, System};
 
 /// 가장 작은 글자 크기: 9pt (96dpi에서 12px, F11)
 pub const MIN_TEXT: f32 = 12.0;
@@ -196,6 +197,10 @@ impl App {
             ),
         }
         ctx.all_styles_mut(|s| s.text_styles = text_styles());
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            ctx.set_visuals_of(theme, arche_visuals(theme));
+        }
+        ctx.all_styles_mut(arche_sizes);
         ctx.set_theme(theme_preference(config.theme));
 
         let (tx, updates) = mpsc::channel();
@@ -1028,6 +1033,56 @@ impl eframe::App for App {
             let _ = worker.join();
         }
     }
+}
+
+/// Arche 라이트·다크 색 (D020: 고대비는 따르지 않음, 강조색은 Windows 기본 파랑)
+fn arche_visuals(theme: egui::Theme) -> egui::Visuals {
+    let dark = theme == egui::Theme::Dark;
+    let c = theme::derive(if dark { &System::DARK } else { &System::LIGHT }, false);
+    let rgb = |c: theme::Rgb| Color32::from_rgb(c.r, c.g, c.b);
+    let line = |c: theme::Rgb| Stroke::new(1.0, rgb(c));
+    let mut v = theme.default_visuals();
+    v.panel_fill = rgb(c.surface);
+    v.window_fill = rgb(c.surface);
+    v.window_stroke = line(c.line2);
+    v.extreme_bg_color = rgb(c.base);
+    v.text_edit_bg_color = Some(rgb(c.base));
+    v.faint_bg_color = rgb(c.raised);
+    v.hyperlink_color = rgb(c.ext);
+    v.warn_fg_color = rgb(c.warn);
+    v.error_fg_color = rgb(c.danger);
+    v.selection.bg_fill = rgb(c.sel);
+    v.selection.stroke = line(c.on_sel);
+    let w = &mut v.widgets;
+    w.noninteractive.bg_fill = rgb(c.surface);
+    w.noninteractive.weak_bg_fill = rgb(c.surface);
+    w.noninteractive.bg_stroke = line(c.line2);
+    w.noninteractive.fg_stroke = line(c.text);
+    // 버튼 바탕 surface·테두리 muted, 올리면 raised, 누르면 line
+    for (state, fill) in [
+        (&mut w.inactive, c.surface),
+        (&mut w.hovered, c.raised),
+        (&mut w.active, c.line),
+        (&mut w.open, c.raised),
+    ] {
+        state.weak_bg_fill = rgb(fill);
+        state.bg_fill = rgb(fill);
+        state.bg_stroke = line(c.muted);
+        state.fg_stroke = line(c.text);
+        state.corner_radius = CornerRadius::same(dip(theme::INPUT_RADIUS));
+    }
+    v
+}
+
+/// Arche 크기 (버튼 안쪽 여백)
+fn arche_sizes(style: &mut egui::Style) {
+    let (x, y) = (dip(theme::INPUT_PADDING_X), dip(theme::INPUT_PADDING_Y));
+    style.spacing.button_padding = egui::vec2(x.into(), y.into());
+}
+
+/// theme.rs 크기 상수(작은 양수)를 egui 값으로
+fn dip(n: i32) -> u8 {
+    u8::try_from(n).unwrap_or(0)
 }
 
 fn theme_preference(theme: Theme) -> ThemePreference {
