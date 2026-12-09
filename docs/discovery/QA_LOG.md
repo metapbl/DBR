@@ -270,3 +270,13 @@ A: base64 형태로 저장되어있는 이미지들도 base64코드 형식 대�
 Q: 이미지 파일화(include_bytes!, assets/·docs/images/), 두 겹 선(노선 색 3px + 바로 붙은 속도 색 3px, 속도 없으면 노선 선만), 크기별 저상 아이콘(32·64px를 그 크기에서 직접 그림, 지도 아이콘 약 32px) 확정 여부
 A: 추천대로 확정
 → D048 superseded → D050, D049 수정(저상은 아이콘 파일), D051·D052 confirmed
+
+### Q057 · 2026-12-09 · 단계 6 · [U]
+Q: 6단계 분류안(AGENTS.md·PROGRESS·REFERENCE·Claude Code 설정·보안 §10, DJ_Bus_Config.ini 읽기 금지와 예시 ini, security-guidance 플러그인 안 씀)
+A: Rust판 작업은 main 브랜치에서 하면 안되는지 궁금합니다. 나머지는 동의
+→ 파일 생성. 브랜치는 AI 의견(main에서 해도 됨, v1.61 태그) 제시 후 확인 대기 (D038 변경 후보)
+
+### Q058 · 2026-12-09 · 단계 6 · [U]
+Q: main에서 작업(v1.61 태그)으로 바꾸고 6단계 문서 승인 여부
+A: main으로, 승인
+→ D038 superseded → D053, AGENTS.md 첫 줄 <!-- metarche -->

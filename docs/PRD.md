@@ -172,7 +172,7 @@ Status: approved (2026-12-09) | Stage: 5 Settle | Updated: 2026-12-09
 - 자동 테스트: 판정·영업일·파일 이름·분석완료 셀 비교(v2.4 결과를 기준 파일로). 사람 확인: 화면·OS 동작·하루 기록, 체크리스트 OK/문제 [U] (D035)
 - 명령: 전체 `cargo test --workspace`(기준 120초), 파일마다 `rustfmt --check --edition 2024`, 작업 끝 `cargo clippy --workspace --all-targets --config build.warnings="deny"` [U] (D036)
 - 먼저 물을 명령: cargo update·clean·build --release·install, git push, 기록 엑셀 삭제·덮어쓰기 [U] (D037)
-- 버전 관리: 작업당 커밋 1개, 한국어 한 줄. rust 브랜치에서 작업, 비교 검증 후 main 병합 [U] (D038)
+- 버전 관리: 작업당 커밋 1개, 한국어 한 줄. main에서 작업, 파이썬 마지막판은 v1.61 태그 [U] (D053)
 - 에이전트: Claude Code [U] (D039)
 - 멈춤 측정: 진단 옵션으로 화면 한 장 그리는 시간이 100ms를 넘은 횟수를 로그에 남겨 센다. 창 표시 시간은 프로세스 시작부터 첫 화면까지 [AI]
 - 성능 측정: 구현 전에 파이썬판(v1.61)의 창 표시·노선목록 활성 시간과 멈춤을 재서 D009 숫자를 정한다 [U] (D009)
@@ -186,4 +186,5 @@ Status: approved (2026-12-09) | Stage: 5 Settle | Updated: 2026-12-09
 |---|---|---|
 | 2026-12-09 | adopt 초안 | [X] |
 | 2026-12-09 | 승인 | [U] Q050 |
+| 2026-12-09 | 브랜치 방식 변경 rust → main (D053) | [U] Q058 |
 | 2026-12-09 | 승인 후 UX 점검 반영: F11 추가, 두 겹 선·저상 아이콘·이미지 파일화 (D049~D052) | [U] Q052~Q056 |

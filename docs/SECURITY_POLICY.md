@@ -48,7 +48,7 @@ Status: approved (2026-12-09) | Level: basic | Updated: 2026-12-09
 - 연락·판단: 저장소 관리자(박국환). 
 - 절차: metarche security.md §7 기본 절차를 따른다. 인증키 노출이 의심되면 사용자에게 재발급을 안내한다. [AI]
 
-## 10. 에이전트 적용 (docs 단계에서 채움)
-- 거부 규칙:
-- security-guidance 플러그인:
-- 파일별 보안 검사:
+## 10. 에이전트 적용
+- 거부 규칙: `.claude/settings.json` permissions.deny — `.env`, `.env.*`(`.env.example` 제외), `*.pem`, `*.key`, `DJ_Bus_Config.ini` 읽기, `DJ_Bus_Config.ini` 고치기. AGENTS.md 비밀 파일 규칙도 같음. 한계: `grep -r`·스크립트를 통한 간접 읽기는 못 막는다 (security.md §8)
+- security-guidance 플러그인: 쓰지 않음. 보안 관련 커밋 전에 `/security-review` [U] (6단계 분류 승인)
+- 파일별 보안 검사: 없음(기본 등급). 의존성은 `cargo audit` (D034)

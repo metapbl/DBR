@@ -25,3 +25,6 @@ Thumbs.db
 
 # 크래쉬 덤프 (에러로그)
 crash_dump.txt
+# metarche·Rust
+.metarche/.unchecked
+/target/
