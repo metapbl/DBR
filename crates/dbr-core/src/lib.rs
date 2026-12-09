@@ -2,6 +2,7 @@
 
 pub mod analyze;
 pub mod api;
+pub mod config;
 pub mod day;
 pub mod judge;
 pub mod record;

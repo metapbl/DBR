@@ -1,0 +1,2 @@
+# 기준 파일은 바이트 그대로 (줄 끝 변환 안 함)
+crates/dbr-core/tests/fixtures/config/** -text
