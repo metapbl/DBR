@@ -9,6 +9,7 @@ use std::process::Command as Process;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use chrono::{Local, NaiveDateTime};
 use dbr_core::api::{BASE_URL, Client, KeyCheck, TIMEOUT};
@@ -27,6 +28,7 @@ use crate::dialogs::{
 use crate::images;
 use crate::keys::{self, Keys, Verdict};
 use crate::log::Log;
+use crate::map::{self, Icons, RouteMap};
 use crate::theme::{self, System};
 
 /// 가장 작은 글자 크기: 9pt (96dpi에서 12px, F11)
@@ -83,6 +85,14 @@ pub struct App {
     live: Option<PathBuf>,
     /// [노선도]에서 고른 노선 이름
     map_route: Option<String>,
+    /// 노선 이름 → 지도 자료 (원본 `route_map_panels`)
+    maps: HashMap<String, RouteMap>,
+    /// 클릭해 고정한 말풍선의 차량 ID
+    pinned: Option<String>,
+    /// 버스 아이콘 (지도를 처음 그릴 때 만든다)
+    icons: Option<Icons>,
+    /// 도착 예정 카운트다운의 지난 1초 (원본 1초 타이머, 기록 중에만)
+    tick: Instant,
     departs: Vec<Row>,
     arrives: Vec<Row>,
     /// 지금 쓰는 인증키 (OS 보관소에 못 넣었으면 메모리에만, D046)
@@ -189,13 +199,18 @@ impl App {
         let mut log = Log::default();
         let autostart = config.autostart;
         let licenses = dir.join("licenses");
-        match fonts {
-            Some(f) => ctx.set_fonts(f),
-            None => log.push(
+        let fonts = fonts.unwrap_or_else(|| {
+            log.push(
                 Local::now().time(),
                 "[경고] 시스템 글꼴을 찾지 못해 기본 글꼴로 표시합니다.",
-            ),
-        }
+            );
+            // 지도가 쓰는 굵은 글꼴 이름은 기본 글꼴로 둔다
+            let mut f = FontDefinitions::default();
+            let regular = f.families[&FontFamily::Proportional].clone();
+            f.families.insert(FontFamily::Name("bold".into()), regular);
+            f
+        });
+        ctx.set_fonts(fonts);
         ctx.all_styles_mut(|s| s.text_styles = text_styles());
         for theme in [egui::Theme::Light, egui::Theme::Dark] {
             ctx.set_visuals_of(theme, arche_visuals(theme));
@@ -241,6 +256,10 @@ impl App {
             ready: false,
             live: None,
             map_route: None,
+            maps: HashMap::new(),
+            pinned: None,
+            icons: None,
+            tick: Instant::now(),
             departs: Vec::new(),
             arrives: Vec::new(),
             stored: !keys.main.is_empty(),
@@ -291,6 +310,9 @@ impl App {
                     // 원본: 목록에 없는 선택 노선은 빼고 저장
                     self.config.selected = selected;
                     self.save_config();
+                    let selected = &self.config.selected;
+                    self.maps
+                        .retain(|name, _| selected.iter().any(|(_, n)| n == name));
                     self.ready = true;
                     if self
                         .map_route
@@ -301,11 +323,26 @@ impl App {
                     }
                     self.auto_start();
                 }
-                Update::Judge(Event::RouteLoaded(r)) if !self.ready => {
+                Update::Judge(Event::RouteLoaded(r)) => {
                     // [노선] 체크로 하나 더한 노선 (노선 준비 중의 노선 정보는 RoutesReady가 끝을 알린다)
-                    if self.config.selected.iter().any(|(id, _)| *id == r.id) {
+                    if !self.ready && self.config.selected.iter().any(|(id, _)| *id == r.id) {
                         self.ready = true;
                         self.map_route = Some(r.name.clone());
+                    }
+                    self.maps.insert(r.name.clone(), RouteMap::new(*r));
+                }
+                Update::Judge(Event::Map {
+                    route,
+                    speeds,
+                    buses,
+                }) => {
+                    if let Some(map) = self.maps.get_mut(&route) {
+                        map.update(speeds, buses);
+                    }
+                }
+                Update::Judge(Event::MapCleared { route }) => {
+                    if let Some(map) = self.maps.get_mut(&route) {
+                        map.clear();
                     }
                 }
                 Update::Judge(Event::Record { record, status }) => {
@@ -323,6 +360,7 @@ impl App {
                 }
                 Update::Started { path, .. } => {
                     self.live = Some(path);
+                    self.tick = Instant::now();
                     self.keep_awake();
                 }
                 Update::Stopped => {
@@ -764,6 +802,7 @@ impl App {
                         .clicked()
                     {
                         self.map_route = Some(name.clone());
+                        self.pinned = None;
                     }
                 }
             });
@@ -1012,10 +1051,25 @@ impl eframe::App for App {
                 });
                 record_table(ui, "arrives", "운행 종료 시각 기록", &self.arrives);
             });
+        // 원본 【4-16】: 기록 중 1초마다 남은 시간을 줄인다 (중지하면 멈춤)
+        if self.recording() {
+            while self.tick.elapsed() >= Duration::from_secs(1) {
+                self.tick += Duration::from_secs(1);
+                self.maps.values_mut().for_each(RouteMap::tick);
+            }
+            ui.ctx()
+                .request_repaint_after(Duration::from_secs(1).saturating_sub(self.tick.elapsed()));
+        }
         CentralPanel::default().show(ui, |ui| {
-            // 노선도는 작업 11
-            if let Some(route) = &self.map_route {
-                ui.heading(route);
+            let Some(name) = &self.map_route else {
+                return;
+            };
+            if let Some(route) = self.maps.get(name) {
+                let icons = self.icons.get_or_insert_with(|| Icons::load(ui.ctx()));
+                map::show(ui, route, icons, &mut self.pinned);
+            } else {
+                ui.add_space(100.0);
+                ui.weak("노선 데이터 로딩 중...");
             }
         });
         let ctx = self.ctx.clone();
@@ -1048,6 +1102,7 @@ fn arche_visuals(theme: egui::Theme) -> egui::Visuals {
     v.extreme_bg_color = rgb(c.base);
     v.text_edit_bg_color = Some(rgb(c.base));
     v.faint_bg_color = rgb(c.raised);
+    v.weak_text_color = Some(rgb(c.muted));
     v.hyperlink_color = rgb(c.ext);
     v.warn_fg_color = rgb(c.warn);
     v.error_fg_color = rgb(c.danger);
@@ -1171,7 +1226,38 @@ pub fn load_fonts() -> Option<FontDefinitions> {
         add("latin", latin, false);
     }
     add("hangul", hangul, true);
+    // 굵은 글꼴 (지도 글자, 원본 QFont.Bold). 없으면 보통 글꼴로 대신한다
+    let (latin_bold, hangul_bold) = bold_candidates();
+    let mut family = Vec::new();
+    for (name, list) in [("latin_bold", latin_bold), ("hangul_bold", hangul_bold)] {
+        if let Some(data) = read(list) {
+            fonts.font_data.insert(name.to_owned(), Arc::new(data));
+            family.push(name.to_owned());
+        }
+    }
+    if !family.iter().any(|n| n == "hangul_bold") {
+        family.clone_from(&fonts.families[&FontFamily::Proportional]);
+    }
+    fonts
+        .families
+        .insert(FontFamily::Name("bold".into()), family);
     Some(fonts)
+}
+
+/// 굵은 글꼴 파일 후보: (라틴, 한글)
+fn bold_candidates() -> (Candidates, Candidates) {
+    if cfg!(windows) {
+        let fonts =
+            PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()))
+                .join("Fonts");
+        (
+            vec![(fonts.join("segoeuib.ttf"), 0)],
+            vec![(fonts.join("malgunbd.ttf"), 0)],
+        )
+    } else {
+        // shortcut: macOS·리눅스 굵은 글꼴은 보통 글꼴로 대신, 계획 3에서 Mac으로 확인
+        (Vec::new(), Vec::new())
+    }
 }
 
 #[cfg(test)]

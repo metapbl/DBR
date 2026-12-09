@@ -4,12 +4,10 @@
 pub const WINDOW_ICON: &[u8] = include_bytes!("../../../assets/bus.png");
 
 /// 지도 버스 아이콘: 일반·저상, 화면 배율 1·2에 쓰는 32·64px
-#[cfg_attr(not(test), expect(dead_code, reason = "노선도(작업 11)에서 쓴다"))]
 pub const BUS: [&[u8]; 2] = [
     include_bytes!("../../../assets/bus_32.png"),
     include_bytes!("../../../assets/bus_64.png"),
 ];
-#[cfg_attr(not(test), expect(dead_code, reason = "노선도(작업 11)에서 쓴다"))]
 pub const BUS_LOW: [&[u8]; 2] = [
     include_bytes!("../../../assets/bus_low_32.png"),
     include_bytes!("../../../assets/bus_low_64.png"),
