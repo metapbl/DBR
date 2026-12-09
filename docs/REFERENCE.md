@@ -19,7 +19,7 @@
   - 키체인: 서명이 없으면 새 판으로 바꿀 때마다 키체인 접근 허용 창이 뜰 수 있다 (D032, 안내만)
   - 글꼴: SF(`SFNS.ttf`)는 가변 글꼴, 경로는 기억에 기댄 값 (D058, `app.rs` shortcut 주석)
   - 문제없음: 창 위치 복원(eframe, D064), 절전 방지(keepawake), Cmd 단축키, `open -R`
-- eframe/egui 0.38.0 (App 트레이트는 `fn ui(&mut self, ui, frame)`, 간단한 창은 `eframe::run_ui_native`). chrono 0.4.45(clock, std). keyring 4.2.0(`v1`: `Entry::new(서비스, 사용자)`·`get_password`·`set_password`·`delete_credential`, 없으면 `Error::NoEntry`). 나머지 크레이트는 추가할 때 적는다
+- eframe/egui 0.38.0 (App 트레이트는 `fn ui(&mut self, ui, frame)`, 간단한 창은 `eframe::run_ui_native`). chrono 0.4.45(clock, std). keepawake 0.6.1(`Builder::default().idle(true)…create()`, 놓으면 풀림, Windows `SetThreadExecutionState`라 부른 스레드에 걸림). keyring 4.2.0(`v1`: `Entry::new(서비스, 사용자)`·`get_password`·`set_password`·`delete_credential`, 없으면 `Error::NoEntry`). 나머지 크레이트는 추가할 때 적는다
 - 서울시 API 미등록 키 (2026-12-09 확인): HTTP 401 + JSON `{"error":"Unauthorized","message":"유효하지 않은 서비스키입니다: 등록되지 않은 서비스키","status":401}` (D065)
 
 ## R§3 설계 근거
