@@ -16,8 +16,9 @@ Status: active | Started: 2026-12-09 | Source: PRD F2, F3, F6(API 부분), §1 �
   - 확인: `file DJ_Bus_Drive_Recorder_v1_60.py` → CRLF 유지, diff는 해당 함수만 | 기기: 주기 40으로 바꾸고 재실행 → 40초로 시작, ini 값을 abc·5로 바꾸고 재실행 → 25초
   - 기기 확인 통과 뒤 exe 빌드(먼저 물음)와 `v1.61` 태그
   - 결과: 2026-12-09 통과 — 4항목 모두 예(.venv에서 .py 실행). 자체 시험: 설정 함수만 떼어 40 저장·복원, abc·5·빈값·없음→25 확인
-- [ ] 2. 파이썬판 속도 기준 측정 — `tools/measure_python.md`(측정 방법), PRD §1 숫자 확정 (D009) (after: 1)
+- [x] 2. 파이썬판 속도 기준 측정 — `tools/measure_python.md`(측정 방법), PRD §1 숫자 확정 (D009) (after: 1)
   - 확인: 기기: v1.61 exe를 5회 실행해 창 표시·노선목록 활성 시간(초시계 또는 화면 녹화 프레임), 기록 중 창 크기 바꾸기·메뉴 열기 때 멈춤 → 중앙값을 PRD §1에 기록(PRD 변경 절차)
+  - 결과: 2026-12-09 통과 — 창 표시 중앙값 5038ms, 멈춤 2~4회·최대 270ms. 콜드 스타트·노선목록 준비는 미측정(Rust 측정 때 함께). D054
 - [ ] 3. Rust 뼈대: 작업 공간, `dbr-core`·`dbr`, 툴체인 1.100, lint, finish.ps1에 clippy 등록 — rustarche templates (D024, D027)
   - 확인: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --config 'build.warnings="deny"'`, `cargo test --workspace` 모두 종료 코드 0. 틀린 코드를 심어 답을 끝내면 finish 훅이 오류를 돌려준다(시험 뒤 되돌림)
 - [ ] 4. 분석 기준 파일 준비: `Data/Original data`의 `_완료` 3일치(평일·주말·교대 있는 날)를 fixtures로 복사하고, 대진여객운행분석기 v2.4로 `_분석완료`를 만들어 함께 둔다 — `tools/make_analysis_golden.py` (D004) (after: 3)
