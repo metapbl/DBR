@@ -8,6 +8,9 @@ rust-version.workspace = true
 [dependencies]
 calamine = { version = "0.40.0", default-features = false }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+quick-xml = "0.42"
+rust_xlsxwriter = "0.105.0"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [lints]
 workspace = true

@@ -1,11 +1,11 @@
 # PROGRESS — DBR
 
 ## 상태
-- 단계: 8 구현 · 계획: `docs/plans/2026-12-09-core-engine.md` 작업 7/12
+- 단계: 8 구현 · 계획: `docs/plans/2026-12-09-core-engine.md` 작업 8/12
 - 갱신: 2026-12-09
 
 ## 다음 단계
-1. 작업 7 — `_분석완료` 서식·쓰기 `crates/dbr-core/src/xlsx.rs > write_analysis` (rust_xlsxwriter). 입력은 `analyze::analyze` → `RouteSheet::cells()`. 남은 것: B열 `@" (n회)"`, 채우기·테두리·조건부 서식, 열 폭(원본 첫 데이터 시트 폭 + B=18·G=13), 임시 파일→이름 바꾸기
+1. 작업 8 — API 응답 기록 스크립트 `tools/capture_api.py`(키는 환경 변수, 저장 안 함)와 파이썬 판정 재생 하네스 `tools/replay_python_judge.py`. 기기 단계: 사용자가 자기 키로 운행 시간대 2시간 이상 기록. 작업 11(API)은 3 이후라 먼저 해도 됨
 
 ## 열린 문제
 - 없음

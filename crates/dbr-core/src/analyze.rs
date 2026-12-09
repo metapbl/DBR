@@ -3,10 +3,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use chrono::NaiveDateTime;
 
-use crate::xlsx::{DATA_COLS, Record};
+use crate::day::analysis_paths;
+use crate::xlsx::{DATA_COLS, ReadError, Record, read_done, write_analysis};
 
 /// 노선 → (하루 운행 횟수, 교대 회차 0=없음). ini `[route_rules]`와 같은 값. 없는 노선은 불법 판정을 하지 않는다.
 pub type RouteRules = HashMap<String, (usize, usize)>;
@@ -45,6 +49,11 @@ pub struct Analysis {
 pub enum AnalyzeError {
     BadTime(String),
     Empty,
+    Read(ReadError),
+    Write(rust_xlsxwriter::XlsxError),
+    Rename(io::Error),
+    /// `_분석완료`가 이미 있음 (덮어쓰지 않는다, D014)
+    Exists(PathBuf),
 }
 
 impl fmt::Display for AnalyzeError {
@@ -55,11 +64,61 @@ impl fmt::Display for AnalyzeError {
                 f,
                 "원본 엑셀에 정해진 조건에 맞는 데이터가 한 건도 없습니다."
             ),
+            Self::Read(e) => e.fmt(f),
+            Self::Write(e) => write!(f, "분석 파일을 쓰지 못했습니다: {e}"),
+            Self::Rename(e) => write!(f, "분석 파일 이름을 바꾸지 못했습니다: {e}"),
+            Self::Exists(p) => write!(f, "이미 있는 파일이라 덮어쓰지 않습니다: {}", p.display()),
         }
     }
 }
 
-impl std::error::Error for AnalyzeError {}
+impl std::error::Error for AnalyzeError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Read(e) => Some(e),
+            Self::Write(e) => Some(e),
+            Self::Rename(e) => Some(e),
+            Self::BadTime(_) | Self::Empty | Self::Exists(_) => None,
+        }
+    }
+}
+
+impl From<ReadError> for AnalyzeError {
+    fn from(e: ReadError) -> Self {
+        Self::Read(e)
+    }
+}
+
+impl From<rust_xlsxwriter::XlsxError> for AnalyzeError {
+    fn from(e: rust_xlsxwriter::XlsxError) -> Self {
+        Self::Write(e)
+    }
+}
+
+/// `_완료` 파일을 분석해 옆에 `_분석완료` 파일을 만든다 (원본 【5-A】 `_start_day_analysis`의 분석 부분).
+/// `~분석중_` 임시 파일에 다 쓴 뒤 이름을 바꾸고, 실패하면 임시 파일을 지운다. `_완료`는 읽기만 한다.
+/// 반환: (`_분석완료` 경로, 불법 횟수).
+///
+/// # Errors
+/// 읽기·분석·쓰기·이름 바꾸기 실패, `_분석완료`가 이미 있으면 `Exists`.
+pub fn analyze_day_file(done: &Path, rules: &RouteRules) -> Result<(PathBuf, usize), AnalyzeError> {
+    let (out, tmp) = analysis_paths(done);
+    if out.exists() {
+        return Err(AnalyzeError::Exists(out));
+    }
+    let result = (|| {
+        let (records, widths) = read_done(done)?;
+        let analysis = analyze(records, rules)?;
+        write_analysis(&analysis, &widths, &tmp)?;
+        fs::rename(&tmp, &out).map_err(AnalyzeError::Rename)?;
+        Ok(analysis.illegal)
+    })();
+    if result.is_err() {
+        // 임시 파일이 아직 안 생겼을 수도 있다 (원본도 지우기 실패는 무시)
+        let _ = fs::remove_file(&tmp);
+    }
+    result.map(|illegal| (out, illegal))
+}
 
 struct Car {
     count: usize,

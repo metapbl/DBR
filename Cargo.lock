@@ -801,6 +801,9 @@ version = "2.0.0-beta.1"
 dependencies = [
  "calamine",
  "chrono",
+ "quick-xml 0.42.0",
+ "rust_xlsxwriter",
+ "zip",
 ]
 
 [[package]]
@@ -2868,6 +2871,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "rust_xlsxwriter"
+version = "0.105.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2eedbb371a442ed16337a70bcbe143a1a4a2ecea6b0339dd0a62aa763a10604a"
+dependencies = [
+ "zip",
 ]
 
 [[package]]

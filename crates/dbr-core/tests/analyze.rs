@@ -1,10 +1,14 @@
-//! `_완료` → 분석 값이 대진여객운행분석기 v2.4 결과(`fixtures/analysis/*_분석완료.xlsx`)와 셀 단위로 같은지 (D004).
+//! `_완료` → `_분석완료`가 대진여객운행분석기 v2.4 결과(`fixtures/analysis/*_분석완료.xlsx`)와 셀 단위로 같은지 (D004).
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
 
-use calamine::{Data, Reader, Xlsx, open_workbook};
-use dbr_core::analyze::{Cell, RouteRules, analyze};
-use dbr_core::xlsx::read_done;
+use calamine::{BorderStyle, Data, FillPattern, Reader, Style, Xlsx, open_workbook};
+use dbr_core::analyze::{AnalyzeError, Cell, RouteRules, analyze, analyze_day_file};
+use dbr_core::xlsx::{column_widths, read_done, sheet_xml, zip_text};
+use quick_xml::XmlVersion;
+use quick_xml::events::Event;
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -28,8 +32,8 @@ fn default_rules() -> RouteRules {
 }
 
 /// 기준 파일의 시트별 칸 (수식이 있으면 수식, 없으면 값)
-fn golden(name: &str) -> Vec<(String, Vec<Vec<Cell>>)> {
-    let mut wb: Xlsx<_> = open_workbook(fixture(name)).expect("기준 파일 열기");
+fn golden(path: &Path) -> Vec<(String, Vec<Vec<Cell>>)> {
+    let mut wb: Xlsx<_> = open_workbook(path).expect("기준 파일 열기");
     wb.sheet_names()
         .into_iter()
         .map(|sheet| {
@@ -60,9 +64,10 @@ fn golden(name: &str) -> Vec<(String, Vec<Vec<Cell>>)> {
 #[test]
 fn analyze_values_match_v24_golden() {
     for (day, illegal) in [("20261202", 1), ("20261205", 30), ("20261206", 2)] {
-        let records = read_done(&fixture(&format!("대진여객운행기록_{day}_완료.xlsx"))).unwrap();
+        let (records, _) =
+            read_done(&fixture(&format!("대진여객운행기록_{day}_완료.xlsx"))).unwrap();
         let got = analyze(records, &default_rules()).unwrap();
-        let want = golden(&format!("대진여객운행기록_{day}_분석완료.xlsx"));
+        let want = golden(&fixture(&format!("대진여객운행기록_{day}_분석완료.xlsx")));
         let names: Vec<_> = got.sheets.iter().map(|s| s.name.as_str()).collect();
         let want_names: Vec<_> = want.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, want_names, "{day} 시트 순서");
@@ -79,7 +84,7 @@ fn analyze_values_match_v24_golden() {
 
 #[test]
 fn analyze_values_route_without_trip_count_has_no_h_column() {
-    let records = read_done(&fixture("대진여객운행기록_20261202_완료.xlsx")).unwrap();
+    let (records, _) = read_done(&fixture("대진여객운행기록_20261202_완료.xlsx")).unwrap();
     let mut rules = default_rules();
     rules.remove("143");
     let got = analyze(records, &rules).unwrap();
@@ -92,4 +97,254 @@ fn analyze_values_route_without_trip_count_has_no_h_column() {
             .filter(|s| s.name != "143")
             .all(|s| s.cells()[0].len() == 8)
     );
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("dbr-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("임시 폴더");
+    dir
+}
+
+/// 칸 서식 비교용 요약. v2.4 머리글은 이름·크기·색 없는 굵은 글꼴(엑셀 기본 글꼴: 검정)이고 `rust_xlsxwriter`는 Calibri 11·테마 검정을 적는다.
+/// 그래서 글꼴 이름·크기는 빼고, 색이 없으면 검정(0)으로 본다.
+fn style_key(s: Option<&Style>) -> String {
+    let default = Style::default();
+    let s = s.unwrap_or(&default);
+    let rgb = |c: calamine::Color| c.to_argb() & 0x00FF_FFFF;
+    let font = s.font.as_ref();
+    let fill = s
+        .fill
+        .as_ref()
+        .filter(|f| f.pattern == FillPattern::Solid)
+        .and_then(calamine::Fill::get_color)
+        .map(rgb);
+    let align = s.alignment.as_ref().map(|a| (a.horizontal, a.vertical));
+    let borders = s.borders.as_ref().map(|b| {
+        [b.left.style, b.right.style, b.top.style, b.bottom.style].map(|x| {
+            if x == BorderStyle::None {
+                None
+            } else {
+                Some(x)
+            }
+        })
+    });
+    let num = s
+        .number_format
+        .as_ref()
+        .map(|n| n.format_code.as_str())
+        .filter(|c| *c != "General")
+        .unwrap_or("");
+    format!(
+        "bold={:?} color={:?} fill={fill:?} align={align:?} border={borders:?} num={num}",
+        font.is_some_and(calamine::Font::is_bold),
+        font.and_then(|f| f.color).map_or(0, rgb),
+    )
+}
+
+fn styles(path: &Path, sheet: &str) -> HashMap<(u32, u32), String> {
+    let mut wb: Xlsx<_> = open_workbook(path).expect("열기");
+    let range = wb.worksheet_style(sheet).expect("서식 읽기");
+    let (rows, cols) = range.end().unwrap_or((0, 0));
+    (0..=rows)
+        .flat_map(|r| (0..=cols).map(move |c| (r, c)))
+        .map(|p| (p, style_key(range.get(p))))
+        .collect()
+}
+
+/// 작은 XML 나무 (조건부 서식 비교용)
+#[derive(Default)]
+struct Node {
+    name: String,
+    attrs: HashMap<String, String>,
+    text: String,
+    kids: Vec<Node>,
+}
+
+impl Node {
+    fn parse(xml: &str) -> Node {
+        let mut reader = quick_xml::Reader::from_str(xml);
+        let mut stack = vec![Node::default()];
+        loop {
+            let ev = reader.read_event().expect("XML");
+            match ev {
+                Event::Start(ref e) | Event::Empty(ref e) => {
+                    let node = Node {
+                        name: e.local_name().as_ref().to_owned(),
+                        attrs: e
+                            .attributes()
+                            .map(|a| {
+                                let a = a.expect("속성");
+                                let v = a.normalized_value(XmlVersion::Implicit1_0).expect("값");
+                                (a.key.local_name().as_ref().to_owned(), v.into_owned())
+                            })
+                            .collect(),
+                        ..Node::default()
+                    };
+                    if matches!(ev, Event::Start(_)) {
+                        stack.push(node);
+                    } else {
+                        stack.last_mut().expect("부모").kids.push(node);
+                    }
+                }
+                Event::End(_) => {
+                    let node = stack.pop().expect("요소");
+                    stack.last_mut().expect("부모").kids.push(node);
+                }
+                Event::Text(t) => {
+                    let t = t.xml10_content();
+                    stack.last_mut().expect("요소").text.push_str(&t);
+                }
+                Event::GeneralRef(r) => {
+                    let name: &str = r.as_ref();
+                    let ch = quick_xml::escape::resolve_predefined_entity(name).expect("엔티티");
+                    stack.last_mut().expect("요소").text.push_str(ch);
+                }
+                Event::Eof => return stack.pop().expect("뿌리"),
+                Event::CData(_)
+                | Event::Comment(_)
+                | Event::Decl(_)
+                | Event::PI(_)
+                | Event::DocType(_) => {}
+            }
+        }
+    }
+
+    fn all<'a>(&'a self, name: &str, out: &mut Vec<&'a Node>) {
+        for k in &self.kids {
+            if k.name == name {
+                out.push(k);
+            }
+            k.all(name, out);
+        }
+    }
+
+    fn find(&self, name: &str) -> Vec<&Node> {
+        let mut out = Vec::new();
+        self.all(name, &mut out);
+        out
+    }
+
+    fn attr(&self, key: &str) -> &str {
+        self.attrs.get(key).map_or("", String::as_str)
+    }
+}
+
+/// 조건부 서식 요약: (범위, 우선순위, 멈춤, 수식, 굵게, 글자색, 채우기색)
+fn conditional_formats(path: &Path, sheet: &str) -> Vec<String> {
+    let mut zip = zip::ZipArchive::new(File::open(path).expect("열기")).expect("zip");
+    let styles = Node::parse(&zip_text(&mut zip, "xl/styles.xml").expect("styles.xml"));
+    let dxfs = styles.find("dxf");
+    let rgb = |n: Option<&&Node>| n.map(|n| n.attr("rgb")[2..].to_owned());
+    let ws = Node::parse(&sheet_xml(path, sheet).expect("시트"));
+    let mut out = Vec::new();
+    for cf in ws.find("conditionalFormatting") {
+        for rule in cf.find("cfRule") {
+            let dxf = dxfs[rule.attr("dxfId").parse::<usize>().expect("dxfId")];
+            let bold = dxf.find("b").first().is_some_and(|b| b.attr("val") != "0");
+            let font_color = dxf
+                .find("font")
+                .first()
+                .and_then(|f| rgb(f.find("color").first()));
+            out.push(format!(
+                "{} p={} stop={} f={} bold={bold} font={font_color:?} fill={:?}",
+                cf.attr("sqref"),
+                rule.attr("priority"),
+                matches!(rule.attr("stopIfTrue"), "1" | "true"),
+                rule.find("formula").first().map_or("", |f| f.text.as_str()),
+                rgb(dxf.find("bgColor").first()),
+            ));
+        }
+    }
+    out
+}
+
+#[test]
+fn analyze_format_matches_v24_golden() {
+    let dir = temp_dir("analyze-format");
+    for (day, illegal) in [("20261202", 1), ("20261205", 30), ("20261206", 2)] {
+        let done = dir.join(format!("대진여객운행기록_{day}_완료.xlsx"));
+        fs::copy(fixture(&format!("대진여객운행기록_{day}_완료.xlsx")), &done).unwrap();
+        let (out, got_illegal) = analyze_day_file(&done, &default_rules()).unwrap();
+        assert_eq!(got_illegal, illegal, "{day} 불법 횟수");
+        assert!(out.ends_with(format!("대진여객운행기록_{day}_분석완료.xlsx")));
+        let want = fixture(&format!("대진여객운행기록_{day}_분석완료.xlsx"));
+
+        let (got_cells, want_cells) = (golden(&out), golden(&want));
+        assert_eq!(got_cells.len(), want_cells.len(), "{day} 시트 수");
+        for ((name, g), (want_name, w)) in got_cells.iter().zip(&want_cells) {
+            assert_eq!(name, want_name, "{day} 시트 순서");
+            assert_eq!(g, w, "{day} {name} 칸 값·수식");
+
+            let (gs, ws) = (styles(&out, name), styles(&want, name));
+            let default = style_key(None);
+            let mut keys: Vec<_> = gs.keys().chain(ws.keys()).copied().collect();
+            keys.sort_unstable();
+            keys.dedup();
+            for p in keys {
+                assert_eq!(
+                    gs.get(&p).unwrap_or(&default),
+                    ws.get(&p).unwrap_or(&default),
+                    "{day} {name} 서식 (행 {}, 열 {})",
+                    p.0 + 1,
+                    p.1 + 1
+                );
+            }
+            assert_eq!(
+                column_widths(&out, name).unwrap(),
+                column_widths(&want, name).unwrap(),
+                "{day} {name} 열 폭"
+            );
+            assert_eq!(
+                conditional_formats(&out, name),
+                conditional_formats(&want, name),
+                "{day} {name} 조건부 서식"
+            );
+        }
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// 머리글과 기록 한 행짜리 `_완료` 파일
+fn write_done(path: &Path, time: &str) {
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let ws = wb.add_worksheet();
+    for (c, v) in (0u16..).zip(dbr_core::xlsx::DATA_COLS) {
+        ws.write_string(0, c, v).expect("머리글");
+    }
+    for (c, v) in (0u16..).zip([time, "운행시작", "정류소", "143", "서울70사0000"]) {
+        ws.write_string(1, c, v).expect("기록");
+    }
+    wb.save(path).expect("저장");
+}
+
+#[test]
+fn analyze_format_failure_removes_temp_and_keeps_done() {
+    let dir = temp_dir("analyze-fail");
+    let done = dir.join("대진여객운행기록_20261202_완료.xlsx");
+    let out = dir.join("대진여객운행기록_20261202_분석완료.xlsx");
+    let tmp = dir.join("~분석중_대진여객운행기록_20261202_분석완료.xlsx");
+    write_done(&done, "깨진 시각");
+    let before = fs::read(&done).unwrap();
+    fs::write(&tmp, b"half").unwrap(); // 앞선 실패로 남은 임시 파일
+
+    let err = analyze_day_file(&done, &default_rules()).unwrap_err();
+    assert!(matches!(err, AnalyzeError::BadTime(_)), "{err}");
+    assert!(!tmp.exists() && !out.exists());
+    assert_eq!(fs::read(&done).unwrap(), before);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn analyze_format_never_overwrites_existing_analysis() {
+    let dir = temp_dir("analyze-exists");
+    let done = dir.join("대진여객운행기록_20261202_완료.xlsx");
+    let out = dir.join("대진여객운행기록_20261202_분석완료.xlsx");
+    write_done(&done, "2026-12-02 05:00:00");
+    fs::write(&out, b"keep").unwrap();
+
+    let err = analyze_day_file(&done, &default_rules()).unwrap_err();
+    assert!(matches!(err, AnalyzeError::Exists(_)), "{err}");
+    assert_eq!(fs::read(&out).unwrap(), b"keep");
+    fs::remove_dir_all(&dir).unwrap();
 }
