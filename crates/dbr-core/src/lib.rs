@@ -6,4 +6,5 @@ pub mod config;
 pub mod day;
 pub mod judge;
 pub mod record;
+pub mod session;
 pub mod xlsx;

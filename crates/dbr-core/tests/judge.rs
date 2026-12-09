@@ -24,6 +24,8 @@ struct Call {
     answer: Option<String>,
 }
 
+const SRCH: &str = "/api/rest/busRouteInfo/getBusRouteList";
+
 /// 기대 호출을 차례로 받아 응답하는 가짜 서버. 순서·경로·인자(인증키 빼고)가 다르면 오류로 남긴다.
 struct Server {
     base: String,
@@ -60,17 +62,30 @@ impl Server {
                     .filter(|(k, _)| *k != "ServiceKey")
                     .map(|(k, v)| (k.to_owned(), v.to_owned()))
                     .collect();
-                let Some(call) = q.lock().expect("시험 서버").pop_front() else {
+                let mut got = params.clone();
+                got.sort();
+                let same = |c: &Call| {
+                    let mut want = c.params.clone();
+                    want.sort();
+                    c.path == path && want == got
+                };
+                let call = {
+                    let mut queue = q.lock().expect("시험 서버");
+                    // 노선 검색은 동시에 부르므로(D025) 맨 앞에 이어진 노선 검색끼리는 순서를 보지 않는다
+                    let at = queue
+                        .iter()
+                        .take_while(|c| c.path == SRCH && path == SRCH)
+                        .position(same)
+                        .unwrap_or(0);
+                    queue.remove(at)
+                };
+                let Some(call) = call else {
                     e.lock()
                         .expect("시험 서버")
                         .push(format!("기대하지 않은 호출: {path} {params:?}"));
                     continue;
                 };
-                let mut want = call.params.clone();
-                want.sort();
-                let mut got = params.clone();
-                got.sort();
-                if call.path != path || want != got {
+                if !same(&call) {
                     e.lock().expect("시험 서버").push(format!(
                         "호출이 다릅니다: {path} {params:?} ≠ {} {:?}",
                         call.path, call.params
@@ -924,4 +939,27 @@ fn limit_warning_reaches_caller() {
         ]
     );
     server.check("한도 초과");
+}
+
+#[test]
+fn checked_route_goes_back_to_its_list_place() {
+    let server = Server::start();
+    let mut client = server.client();
+    let mut judge = Judge::new(at(10, 0));
+    init(
+        &server,
+        &mut client,
+        &mut judge,
+        &[("R1", "1"), ("R2", "2"), ("R3", "3")],
+    );
+    let ids = |j: &Judge| j.routes().iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+    judge.remove_route("R2");
+    assert_eq!(ids(&judge), ["R1", "R3"]);
+    server.expect(vec![slst("R2"), rinf("R2"), slst("RX"), rinf("RX")]);
+    let events = judge.add_route(&mut client, "R2", "2");
+    assert!(matches!(&events[..], [Event::RouteLoaded(r)] if r.name == "2"));
+    // 목록에 없는 노선은 맨 뒤
+    judge.add_route(&mut client, "RX", "X");
+    server.check("노선 추가");
+    assert_eq!(ids(&judge), ["R1", "R2", "R3", "RX"]);
 }

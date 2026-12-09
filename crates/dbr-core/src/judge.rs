@@ -145,10 +145,17 @@ impl Judge {
     /// 노선 준비 (원본 【6-19】). `selected`: 기록할 노선 (ID, 이름).
     pub fn init_routes(&mut self, api: &mut Client, selected: &[(String, String)]) -> Vec<Event> {
         let mut found: Vec<(String, String)> = Vec::new();
-        for q in '0'..='9' {
-            let Reply::Items(items) =
-                self.fetch(api, Endpoint::Srch, &[("strSrch", &q.to_string())])
-            else {
+        let digits: Vec<String> = ('0'..='9').map(String::from).collect();
+        let queries: Vec<Vec<(&str, &str)>> = digits
+            .iter()
+            .map(|q| vec![("strSrch", q.as_str())])
+            .collect();
+        let replies = api.fetch_all(Endpoint::Srch, &queries);
+        for reply in replies {
+            if matches!(reply, Reply::Failed { warn_limit: true }) {
+                self.events.push(Event::LimitWarning);
+            }
+            let Reply::Items(items) = reply else {
                 continue;
             };
             for it in &items {
@@ -195,6 +202,28 @@ impl Judge {
             .collect();
         self.route_list = found;
         std::mem::take(&mut self.events)
+    }
+
+    /// [노선목록]에서 체크한 노선 하나를 준비해 노선 목록 순서 자리에 넣는다 (원본 【6-20-3】, 【6-20-1】).
+    pub fn add_route(&mut self, api: &mut Client, id: &str, name: &str) -> Vec<Event> {
+        let route = self.load_route(api, name, id);
+        // 목록에 없는 노선은 맨 뒤 (원본 `len(order)`)
+        let order = |id: &str| {
+            let list = &self.route_list;
+            list.iter().position(|(r, _)| r == id).unwrap_or(list.len())
+        };
+        let at = self
+            .routes
+            .iter()
+            .position(|r| order(&r.id) > order(id))
+            .unwrap_or(self.routes.len());
+        self.routes.insert(at, route);
+        std::mem::take(&mut self.events)
+    }
+
+    /// 체크를 푼 노선을 뺀다 (원본 【6-20-3】).
+    pub fn remove_route(&mut self, id: &str) {
+        self.routes.retain(|r| r.id != id);
     }
 
     /// 노선 하나의 정류소·첫차·막차 (원본 【6-19-1】). 호출이 실패해도 기본값으로 계속한다.

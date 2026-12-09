@@ -82,7 +82,7 @@
 - Windows 11, pwsh 7, rustup·cargo·rustfmt 설치됨. Rust 1.100 (rust-toolchain.toml로 고정, 뼈대 작업)
 - macOS 빌드·확인은 사용자 Mac에서 (D008)
 
-## R§6 계획 2 인계 (화면이 코어를 쓰는 법, 2026-12-09 계획 1 끝, 계획 2 작업 2 반영)
+## R§6 계획 2 인계 (화면이 코어를 쓰는 법, 2026-12-09 계획 1 끝, 계획 2 작업 2·3 반영)
 - 작업 스레드 하나가 `api::Client`(키 두 개, `BASE_URL`, `TIMEOUT`)·`judge::Judge`·`record::Recorder`를 가진다. 화면과는 채널로만 주고받는다 (R§1)
 - 시작: `Judge::new(now)` → `init_routes(&mut client, 선택 노선 (ID, 이름))`. 노선 목록 메뉴는 `route_list()`, 판정 노선은 `routes()`. 인증키 저장 뒤에도 다시 부른다 (원본 【6-19】)
 - 갱신마다: `judge.step(&mut client, now)` → `Event::Record`마다 `recorder.push(record)` → 기록이 늘었으면 `recorder.rollover(now)` 뒤 `recorder.save(now)` (원본 【6-33】). `rollover`가 `Some(완료 경로)`면 `spawn_analysis(경로, 규칙, 출처)`. 기록 중지·창 닫기 때는 `save`만, 분석 핸들은 `join` (원본은 데몬 아닌 스레드)
@@ -97,4 +97,8 @@
   - `Map{route, speeds, buses}` → 지도 갱신(원본 `sig_sect_speeds`·`sig_update_map`, `buses`는 POS1 항목 그대로라 빈 값 기본값은 지도가 원본 【6-34】 `bfm`처럼 채운다) / `MapCleared{route}` → 지도에서 버스 지우기
   - 저장: `SaveError`의 Display는 원본 문구에서 앞 기호만 뺀 것 — 화면이 `Locked`에 `⚠ `, `Write`에 `❌ `를 붙인다(`⚠ 엑셀 파일이 열려 있어 저장을 건너뜁니다.`, `❌ 저장 오류: …`). 전환 성공 `📁 완료 전환: {파일}`·`📁 실시간 기록파일 변경: {파일}`, 실패 `⚠ 완료 전환 실패(파일 사용 중) …`(Rust는 다음 저장 때 다시 시도, D047). 분석 `📊 분석 완료: {파일} (불법 {n}회)`·`⚠ 분석 실패({파일}): … → 완료 파일은 그대로 남습니다.`
 - 인증키 검증(【6-18】)은 작업 스레드에서 `client.check_key(키)` → `KeyCheck`: `Valid`·`Limit`(유효) / `Rejected` → `등록되지 않은 인증키` / `Code(c)` → `오류코드: {c}` / `Error` → 원본은 예외 문구를 보이지만 키가 든 URL이 섞여 내용 없이 알린다(D014). 메인 키 다음 보조 키(비었으면 건너뜀) 순서와 표시 우선순위는 원본 `_on_verified`
+- 작업 스레드는 `session::Session` (작업 3): `Session::new(Client, Settings{dir, program, interval, source_sheet, rules}, 시계, 알림 받는 함수)` → `spawn(명령 Receiver)`. 알림 함수는 채널에 넣고 화면을 다시 그리게(`request_repaint`) 한다. 위 순서(노선 준비·갱신·저장·완료 전환·분석 `join`)는 세션이 한다. 화면은 확인 창과 로그 문구만
+  - 명령: 시작 때 `LoadRoutes(선택 노선)`(인증키가 없어도 원본처럼 부른다), 인증키 저장 뒤 `SetKeys` + `LoadRoutes`, [노선목록] 체크 `AddRoute`·해제 `RemoveRoute`, `Start`(시작 예약 취소 포함, "이전 기록 있음"·"예약 확인" 창은 화면이 먼저), `Stop`(중지 예약 취소 포함, 확인 창과 `■ 기록을 중지합니다.`·`⏰ 중지 예약이 취소되고 …`는 화면), `SetInterval`·`SetSourceSheet`·`SetRules`(ini 저장도 화면), `ScheduleStart(Some/None)`·`ScheduleStop(Some/None)`(예약·취소 로그는 화면), 창 닫기 `Quit` 뒤 스레드 `join`
+  - 알림 → 원본 문구: `RoutesReady(목록)` → `노선 초기화 완료: {선택 노선 수}개 노선 선택됨`(없으면 ` — [노선목록]에서 노선을 체크하세요.`), 이때 원본처럼 선택 노선을 목록에 있는 것만 남겨 ini에 저장, 자동 기록 시작(【6-28】)은 첫 `RoutesReady` 뒤 1회 / `Started{path, interval}` → `자동 저장 파일: {path}`, `▶ 자동 기록을 시작합니다. (주기: {interval}초)`와 절전 안내(D044) / `NotReady`·`NoRoutes`·`StartFailed(e)` → 원본 알림창 `노선 정보 초기화가 완료되지 않았습니다.`·`선택된 노선이 없습니다. [노선목록]에서 노선을 체크하세요.`(자동 시작이면 `⚠ [옵션] 자동 기록시작 생략 — 선택된 노선이 없습니다.`)·`엑셀 파일 생성 실패: {e}` / `Completed{done, live}` → `📁 완료 전환: {done 이름}`, `📁 실시간 기록파일 변경: {live 이름}` / `CompleteFailed(e)` → 원본 `⚠ 완료 전환 실패(파일 사용 중) …`(Rust는 다음 저장 때 다시 시도하므로 뒷부분 문구는 작업 4에서) / `Analyzed{done, result}` → `📊`·`⚠ 분석 실패` 줄 / `Woke{minutes}` → `PC 절전으로 {minutes}분 기록 공백`(D044) / `ScheduleReached{start, applied}` → `⏰ 예약 시각이 되었습니다. 기록을 시작합니다.`·`… 이미 기록 중이므로 시작 예약을 해제합니다.`·`… 기록을 중지합니다.`·`… 이미 기록이 중지되어 중지 예약을 해제합니다.`
+  - 원본과 다른 점: 노선 검색 10회는 동시에(D025, 결과는 검색어 순서로 처리해 같음). 저장은 기록마다가 아니라 갱신 한 번에 한 번(최종 파일 같음). 시작 때 만드는 빈 실시간 파일의 시트가 원본은 `Sheet1`, Rust판은 오늘 영업일 이름(기록이 하나라도 생기면 같음). 갱신 주기는 하루로 자름
 - 기준 데이터: `tests/fixtures/judge/capture_20261209_141955.*`(6개 노선 2시간, 재생 153행). 다시 모으려면 `tools/capture_api.py`(키는 클립보드, T3·T4) → `tools/replay_python_judge.py`

@@ -5,6 +5,7 @@
 //! 서버가 https(443)를 열어 두지 않아 http로 부른다 (D033, 2026-12-09 확인).
 
 use std::collections::HashMap;
+use std::thread;
 use std::time::Duration;
 
 use quick_xml::events::Event;
@@ -92,6 +93,16 @@ const REJECT_PATTERNS: [&str; 3] = ["NOT REGISTERED", "UNREGISTERED", "SERVICE K
 /// 원본 목록의 `<headerCd>22</headerCd>`는 대문자로 바꾼 응답과 비교해 맞은 적이 없어 넣지 않는다.
 const LIMIT_PATTERNS: [&str; 4] = ["TOO MANY", "LIMITED NUMBER", "LIMITED_NUMBER", "RATE LIMIT"];
 
+/// 키를 차례로 써 본 결과. `reply`가 없으면 모든 키가 실패.
+#[derive(Default)]
+struct Outcome {
+    reply: Option<Reply>,
+    /// 읽은 응답 수 (호출 현황)
+    read: u32,
+    limited: usize,
+    tried: usize,
+}
+
 /// 서울시 API 호출기. 인증키를 들고 있으므로 `Debug`를 두지 않는다.
 pub struct Client {
     agent: Agent,
@@ -122,6 +133,11 @@ impl Client {
         }
     }
 
+    /// 인증키를 바꾼다. 호출 현황은 그대로 둔다.
+    pub fn set_keys(&mut self, main_key: &str, back_key: &str) {
+        self.keys = [main_key.to_owned(), back_key.to_owned()];
+    }
+
     /// 날짜가 바뀌면 부른다: 오늘 현황을 어제로 옮기고, 한도 경고를 다시 띄울 수 있게 한다 (원본 【6-34】 ①).
     pub fn new_day(&mut self) {
         self.stats_yesterday = std::mem::take(&mut self.stats_today);
@@ -130,14 +146,48 @@ impl Client {
 
     /// API를 부른다 (원본 【6-22】). `params`에 인증키는 넣지 않는다.
     pub fn fetch(&mut self, endpoint: Endpoint, params: &[(&str, &str)]) -> Reply {
+        let outcome = self.call(endpoint, params);
+        self.settle(endpoint, outcome)
+    }
+
+    /// 같은 API를 인자만 바꿔 동시에 부른다 (시작 때 노선 검색 10회, D025). 결과·호출 현황·한도 경고는
+    /// `queries` 순서로 [`fetch`](Self::fetch)를 차례로 부른 것과 같다.
+    pub fn fetch_all(&mut self, endpoint: Endpoint, queries: &[Vec<(&str, &str)>]) -> Vec<Reply> {
+        let outcomes: Vec<Outcome> = thread::scope(|s| {
+            let handles: Vec<_> = queries
+                .iter()
+                .map(|q| s.spawn(|| self.call(endpoint, q)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                .collect()
+        });
+        outcomes
+            .into_iter()
+            .map(|o| self.settle(endpoint, o))
+            .collect()
+    }
+
+    fn settle(&mut self, endpoint: Endpoint, o: Outcome) -> Reply {
+        self.stats_today[endpoint as usize] += o.read;
+        if let Some(reply) = o.reply {
+            return reply;
+        }
+        let warn_limit = o.limited > 0 && o.limited >= o.tried && !self.limit_warned;
+        self.limit_warned |= warn_limit;
+        Reply::Failed { warn_limit }
+    }
+
+    /// 키를 차례로 써 본다. 상태는 바꾸지 않는다 (동시 호출용).
+    fn call(&self, endpoint: Endpoint, params: &[(&str, &str)]) -> Outcome {
         let url = format!("{}{}", self.base, endpoint.path());
-        let mut limited = 0;
-        let mut tried = 0;
+        let mut o = Outcome::default();
         for key in &self.keys {
             if key.is_empty() {
                 continue;
             }
-            tried += 1;
+            o.tried += 1;
             let request = params
                 .iter()
                 .fold(self.agent.get(&url), |r, (k, v)| r.query(*k, *v))
@@ -152,7 +202,7 @@ impl Client {
             };
             let upper = text.to_uppercase();
             if LIMIT_PATTERNS.iter().any(|p| upper.contains(p)) {
-                limited += 1;
+                o.limited += 1;
                 continue;
             }
             if text.contains("SERVICE KEY IS NOT REGISTERED") || text.contains("UNREGISTERED_KEY") {
@@ -164,18 +214,18 @@ impl Client {
             let Some(doc) = parse(&text) else {
                 continue;
             };
-            self.stats_today[endpoint as usize] += 1;
+            o.read += 1;
             if doc.header_cd == "0" {
-                return Reply::Items(doc.items);
+                o.reply = Some(Reply::Items(doc.items));
+                break;
             }
             if doc.header_msg.contains("결과가 없습니다") || doc.header_msg.contains("NODATA")
             {
-                return Reply::NoData;
+                o.reply = Some(Reply::NoData);
+                break;
             }
         }
-        let warn_limit = limited > 0 && limited >= tried && !self.limit_warned;
-        self.limit_warned |= warn_limit;
-        Reply::Failed { warn_limit }
+        o
     }
 
     /// 인증키 하나를 노선 검색("143")으로 확인한다 (원본 【6-18】 `_test_key`). 들고 있는 키는 쓰지 않는다.
@@ -455,6 +505,80 @@ mod tests {
             c.fetch(Endpoint::Srch, &[("strSrch", "1")]),
             Reply::Failed { warn_limit: true }
         );
+    }
+
+    /// 연결마다 따로, 요청 경로를 보고 300ms 뒤에 답하는 서버
+    fn serve_each(answer: fn(&str) -> Answer) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/api/rest", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                thread::spawn(move || {
+                    let mut buf = Vec::new();
+                    let mut byte = [0; 1];
+                    while !buf.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap() == 1 {
+                        buf.push(byte[0]);
+                    }
+                    let line = String::from_utf8_lossy(&buf).into_owned();
+                    thread::sleep(Duration::from_millis(300));
+                    let Answer::Http(status, body) = answer(&line) else {
+                        return;
+                    };
+                    let head = format!(
+                        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    stream.write_all(head.as_bytes()).unwrap();
+                    stream.write_all(body.as_bytes()).unwrap();
+                });
+            }
+        });
+        base
+    }
+
+    #[test]
+    fn api_fetch_all_is_concurrent_and_settles_in_order() {
+        // 0·1: 두 키 모두 한도 초과, 2: 결과 없음, 나머지: 검색어를 이름으로 한 항목 하나
+        let base = serve_each(|req| {
+            let q = req
+                .split("strSrch=")
+                .nth(1)
+                .and_then(|s| s.get(..1))
+                .unwrap();
+            match q {
+                "0" | "1" => Answer::Http(200, "LIMITED_NUMBER_OF_SERVICE_REQUESTS".into()),
+                "2" => header("4", "결과가 없습니다."),
+                _ => ok(&format!(
+                    "<itemList><busRouteNm>{q}</busRouteNm></itemList>"
+                )),
+            }
+        });
+        let mut c = client(&base, MAIN, BACK);
+        let queries: Vec<String> = ('0'..='9').map(String::from).collect();
+        let queries: Vec<Vec<(&str, &str)>> = queries
+            .iter()
+            .map(|q| vec![("strSrch", q.as_str())])
+            .collect();
+        let started = std::time::Instant::now();
+        let replies = c.fetch_all(Endpoint::Srch, &queries);
+        // 12회(한도 초과는 키 두 개) × 300ms를 차례로 부르면 3.6초
+        assert!(
+            started.elapsed() < Duration::from_millis(1500),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(replies[0], Reply::Failed { warn_limit: true });
+        assert_eq!(replies[1], Reply::Failed { warn_limit: false });
+        assert_eq!(replies[2], Reply::NoData);
+        for (i, r) in replies.iter().enumerate().skip(3) {
+            let name = i.to_string();
+            assert_eq!(
+                *r,
+                Reply::Items(vec![HashMap::from([("busRouteNm".to_owned(), name)])])
+            );
+        }
+        assert_eq!(c.stats_today, [0, 0, 0, 0, 8]);
     }
 
     #[test]

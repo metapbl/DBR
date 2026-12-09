@@ -1,0 +1,394 @@
+//! 작업 스레드 (원본 【6-24】~【6-48】, 【6-51】). `Client`·`Judge`·`Recorder`를 갖고 화면의 명령을 받아 알림을 보낸다.
+//!
+//! 화면은 확인 창(이전 기록 지우기, 예약 취소 확인 등)과 로그 문구를 맡고, 여기서는 정해진 일만 한다.
+//! 시계는 주입한다: 시험은 가짜 시계로 [`Session::command`]·[`Session::poll`]을 직접 부른다.
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use chrono::{NaiveDateTime, TimeDelta};
+
+use crate::analyze::{AnalyzeError, RouteRules};
+use crate::api::Client;
+use crate::judge::{Event, Judge};
+use crate::record::{Recorder, SaveError, spawn_analysis};
+use crate::xlsx::Source;
+
+/// 화면 → 작업 스레드. 인증키를 실을 수 있어 `Debug`를 두지 않는다.
+pub enum Command {
+    /// 노선 준비 (시작 때, 인증키를 바꾼 뒤). 기록할 노선 (ID, 이름)
+    LoadRoutes(Vec<(String, String)>),
+    SetKeys {
+        main: String,
+        back: String,
+    },
+    /// [노선목록]에서 체크 (원본 【6-20-3】)
+    AddRoute {
+        id: String,
+        name: String,
+    },
+    /// [노선목록]에서 체크 해제
+    RemoveRoute(String),
+    /// 기록 시작. 시작 예약은 취소된다 (확인은 화면이 먼저 받는다)
+    Start,
+    /// 기록 중지. 중지 예약은 취소되고 저장하지 않은 기록을 저장한다
+    Stop,
+    /// 갱신 주기(초). 다음 갱신 뒤부터 (원본 【6-32】)
+    SetInterval(u64),
+    /// 엑셀 출처 표시 시트. 다음 저장부터 (원본 【6-25】)
+    SetSourceSheet(bool),
+    /// 노선별 운행 횟수·교대 회차. 다음 분석부터
+    SetRules(RouteRules),
+    /// 시작 예약 시각, `None`이면 취소 (원본 【6-44】【6-45】)
+    ScheduleStart(Option<NaiveDateTime>),
+    /// 중지 예약 시각, `None`이면 취소 (원본 【6-46】【6-47】)
+    ScheduleStop(Option<NaiveDateTime>),
+    /// 마지막 저장, 분석이 끝나기를 기다린 뒤 끝낸다 (원본 【6-51】)
+    Quit,
+}
+
+/// 작업 스레드 → 화면.
+#[derive(Debug)]
+pub enum Update {
+    /// 판정이 알린 일
+    Judge(Event),
+    /// 노선 준비 끝: [노선목록] (ID, 이름), 노선 번호 순 (원본 【6-20】 "노선 초기화 완료")
+    RoutesReady(Vec<(String, String)>),
+    /// 기록을 시작했다: 실시간 파일, 갱신 주기(초). 화면은 절전 안내도 함께 찍는다 (D044)
+    Started {
+        path: PathBuf,
+        interval: u64,
+    },
+    /// 노선 준비가 끝나지 않아 시작하지 않았다 (원본 "노선 정보 초기화가 완료되지 않았습니다.")
+    NotReady,
+    /// 선택된 노선이 없어 시작하지 않았다
+    NoRoutes,
+    /// 실시간 파일을 만들지 못해 시작하지 않았다 (원본 "엑셀 파일 생성 실패")
+    StartFailed(SaveError),
+    Stopped,
+    SaveFailed(SaveError),
+    /// 완료 전환 (원본 "완료 전환: {파일}") 뒤 새 실시간 파일 ("실시간 기록파일 변경")
+    Completed {
+        done: PathBuf,
+        live: PathBuf,
+    },
+    /// 완료 전환 실패. 다음 저장 때 다시 시도한다 (D047)
+    CompleteFailed(io::Error),
+    Analyzed {
+        done: PathBuf,
+        result: Result<(PathBuf, usize), AnalyzeError>,
+    },
+    /// 갱신 간격이 주기+60초를 넘었다: PC 절전으로 `minutes`분 기록 공백 (D044)
+    Woke {
+        minutes: i64,
+    },
+    /// 예약 시각이 되었다. `applied`: 시작(중지)했으면 true, 이미 기록 중(중지됨)이라 예약만 풀었으면 false
+    ScheduleReached {
+        start: bool,
+        applied: bool,
+    },
+}
+
+/// 처음 값 (ini).
+pub struct Settings {
+    /// 실시간·완료 파일을 두는 폴더
+    pub dir: PathBuf,
+    /// 출처 시트의 "수집 프로그램" 칸
+    pub program: String,
+    pub interval: u64,
+    pub source_sheet: bool,
+    pub rules: RouteRules,
+}
+
+pub type Clock = Box<dyn Fn() -> NaiveDateTime + Send>;
+pub type Sink = Box<dyn FnMut(Update) + Send>;
+type Analysis = JoinHandle<Result<(PathBuf, usize), AnalyzeError>>;
+
+/// 깨어남으로 보는 여유 (D044)
+const WAKE_SLACK: TimeDelta = TimeDelta::seconds(60);
+/// 명령이 없어도 예약·깨어남을 보는 간격 (원본 예약 타이머 1초)
+const POLL: Duration = Duration::from_secs(1);
+
+pub struct Session {
+    client: Client,
+    judge: Judge,
+    settings: Settings,
+    clock: Clock,
+    sink: Sink,
+    ready: bool,
+    /// 기록 중이면 `Some`
+    recorder: Option<Recorder>,
+    /// 다음 갱신 예정 시각
+    due: NaiveDateTime,
+    /// 마지막 갱신이 끝난 시각
+    refreshed: NaiveDateTime,
+    start_at: Option<NaiveDateTime>,
+    stop_at: Option<NaiveDateTime>,
+    /// 완료 파일과 그 분석 스레드
+    analyses: Vec<(PathBuf, Analysis)>,
+}
+
+impl Session {
+    #[must_use]
+    pub fn new(client: Client, settings: Settings, clock: Clock, sink: Sink) -> Self {
+        let now = clock();
+        Self {
+            client,
+            judge: Judge::new(now),
+            settings,
+            clock,
+            sink,
+            ready: false,
+            recorder: None,
+            due: now,
+            refreshed: now,
+            start_at: None,
+            stop_at: None,
+            analyses: Vec::new(),
+        }
+    }
+
+    /// 스레드에서 명령을 받으며 돈다. 명령 채널이 닫혀도 `Quit`처럼 끝낸다.
+    #[must_use]
+    pub fn spawn(mut self, commands: Receiver<Command>) -> JoinHandle<()> {
+        thread::spawn(move || {
+            loop {
+                let wait = self.poll();
+                match commands.recv_timeout(wait) {
+                    Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => break,
+                    Ok(cmd) => self.command(cmd),
+                    Err(RecvTimeoutError::Timeout) => {}
+                }
+            }
+            self.quit();
+        })
+    }
+
+    #[must_use]
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
+    /// 명령 하나를 처리한다. `Quit`은 [`quit`](Self::quit).
+    pub fn command(&mut self, cmd: Command) {
+        match cmd {
+            Command::LoadRoutes(selected) => {
+                self.ready = false;
+                let events = self.judge.init_routes(&mut self.client, &selected);
+                self.send_events(events);
+                self.ready = true;
+                self.send(Update::RoutesReady(self.judge.route_list().to_vec()));
+            }
+            Command::SetKeys { main, back } => self.client.set_keys(&main, &back),
+            Command::AddRoute { id, name } => {
+                let events = self.judge.add_route(&mut self.client, &id, &name);
+                self.send_events(events);
+            }
+            Command::RemoveRoute(id) => self.judge.remove_route(&id),
+            Command::Start => {
+                self.start_at = None;
+                self.start();
+            }
+            Command::Stop => {
+                self.stop_at = None;
+                self.stop();
+            }
+            Command::SetInterval(v) => self.settings.interval = v,
+            Command::SetSourceSheet(on) => self.settings.source_sheet = on,
+            Command::SetRules(rules) => self.settings.rules = rules,
+            Command::ScheduleStart(at) => self.start_at = at,
+            Command::ScheduleStop(at) => self.stop_at = at,
+            Command::Quit => self.quit(),
+        }
+    }
+
+    /// 할 일(분석 끝, 깨어남, 예약, 갱신)을 하고 다음에 볼 때까지 기다릴 시간을 돌려준다.
+    pub fn poll(&mut self) -> Duration {
+        self.collect_analyses(false);
+        let now = (self.clock)();
+        if self.recorder.is_some() {
+            let gap = now - self.refreshed;
+            if gap > self.interval() + WAKE_SLACK {
+                self.send(Update::Woke {
+                    minutes: gap.num_minutes(),
+                });
+            }
+        }
+        if self.start_at.is_some_and(|t| now >= t) {
+            self.start_at = None;
+            let applied = self.recorder.is_none();
+            self.send(Update::ScheduleReached {
+                start: true,
+                applied,
+            });
+            if applied {
+                self.start();
+            }
+        }
+        if self.stop_at.is_some_and(|t| now >= t) {
+            self.stop_at = None;
+            let applied = self.recorder.is_some();
+            self.send(Update::ScheduleReached {
+                start: false,
+                applied,
+            });
+            if applied {
+                self.stop();
+            }
+        }
+        if self.recorder.is_some() && now >= self.due {
+            self.refresh(now);
+        }
+        let until_due = (self.due - (self.clock)()).to_std().unwrap_or_default();
+        if self.recorder.is_some() {
+            until_due.min(POLL)
+        } else {
+            POLL
+        }
+    }
+
+    /// 기록 중이면 마지막 저장, 분석이 끝나기를 기다린다 (원본 【6-51】, 분석은 데몬이 아닌 스레드).
+    pub fn quit(&mut self) {
+        if let Some(mut recorder) = self.recorder.take() {
+            self.final_save(&mut recorder);
+        }
+        self.collect_analyses(true);
+    }
+
+    /// 원본 【6-29】
+    fn start(&mut self) {
+        if self.recorder.is_some() {
+            return;
+        }
+        if !self.ready {
+            self.send(Update::NotReady);
+            return;
+        }
+        if self.judge.routes().is_empty() {
+            self.send(Update::NoRoutes);
+            return;
+        }
+        let now = (self.clock)();
+        let mut recorder = Recorder::new(&self.settings.dir, now, self.source());
+        if let Err(e) = recorder.save(now) {
+            self.send(Update::StartFailed(e));
+            return;
+        }
+        self.send(Update::Started {
+            path: recorder.live_path().to_owned(),
+            interval: self.settings.interval,
+        });
+        self.recorder = Some(recorder);
+        self.due = now;
+        self.refreshed = now;
+    }
+
+    /// 원본 【6-31】·【6-48】: 확인 창은 화면이 띄운다.
+    fn stop(&mut self) {
+        let Some(mut recorder) = self.recorder.take() else {
+            return;
+        };
+        self.send(Update::Stopped);
+        self.final_save(&mut recorder);
+    }
+
+    /// 원본 【6-37】: 완료 전환 없이 실시간 파일만.
+    fn final_save(&mut self, recorder: &mut Recorder) {
+        if recorder.unsaved() {
+            recorder.source = self.source();
+            if let Err(e) = recorder.save((self.clock)()) {
+                self.send(Update::SaveFailed(e));
+            }
+        }
+    }
+
+    /// 갱신 한 번 (원본 【6-32】【6-33】).
+    fn refresh(&mut self, now: NaiveDateTime) {
+        let events = self.judge.step(&mut self.client, now);
+        let Some(mut recorder) = self.recorder.take() else {
+            return;
+        };
+        for e in &events {
+            if let Event::Record { record, .. } = e {
+                recorder.push(record.clone());
+            }
+        }
+        self.send_events(events);
+        if recorder.unsaved() {
+            self.auto_save(&mut recorder, now);
+        }
+        self.recorder = Some(recorder);
+        // 원본: 다음 = 이번 예정 + 주기, 주기를 통째로 넘겼으면 지금부터
+        let interval = self.interval();
+        let base = if now >= self.due + interval {
+            now
+        } else {
+            self.due
+        };
+        self.due = base + interval;
+        self.refreshed = (self.clock)();
+    }
+
+    /// 원본 【6-36】【6-38】: 완료 전환 뒤 저장.
+    fn auto_save(&mut self, recorder: &mut Recorder, now: NaiveDateTime) {
+        recorder.source = self.source();
+        match recorder.rollover(now) {
+            Ok(Some(done)) => {
+                self.send(Update::Completed {
+                    done: done.clone(),
+                    live: recorder.live_path().to_owned(),
+                });
+                // 분석 중 설정이 바뀌어도 이 날짜는 완료 시점 기준 (원본)
+                let handle =
+                    spawn_analysis(done.clone(), self.settings.rules.clone(), self.source());
+                self.analyses.push((done, handle));
+            }
+            Ok(None) => {}
+            Err(e) => self.send(Update::CompleteFailed(e)),
+        }
+        if let Err(e) = recorder.save(now) {
+            self.send(Update::SaveFailed(e));
+        }
+    }
+
+    /// 끝난 분석을 알린다. `wait`면 모두 끝나기를 기다린다.
+    fn collect_analyses(&mut self, wait: bool) {
+        let mut i = 0;
+        while i < self.analyses.len() {
+            if wait || self.analyses[i].1.is_finished() {
+                let (done, handle) = self.analyses.remove(i);
+                let result = handle
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e));
+                self.send(Update::Analyzed { done, result });
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    fn source(&self) -> Option<Source> {
+        self.settings.source_sheet.then(|| Source {
+            program: self.settings.program.clone(),
+            routes: self.judge.routes().iter().map(|r| r.name.clone()).collect(),
+        })
+    }
+
+    /// 갱신 주기. 시각 계산이 넘치지 않게 하루로 자른다 (원본은 주기에 상한이 없지만 하루 넘는 주기는 쓰지 않는다).
+    fn interval(&self) -> TimeDelta {
+        TimeDelta::seconds(i64::try_from(self.settings.interval.min(86_400)).unwrap_or(86_400))
+    }
+
+    fn send(&mut self, update: Update) {
+        (self.sink)(update);
+    }
+
+    fn send_events(&mut self, events: Vec<Event>) {
+        for e in events {
+            self.send(Update::Judge(e));
+        }
+    }
+}
