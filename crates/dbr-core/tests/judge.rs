@@ -1,7 +1,7 @@
 //! 판정 (계획 1 작업 9): 기록한 실제 응답을 재생해 파이썬판 v1.60 기대 기록과 행 단위로 맞추고,
 //! 기록에 없는 경우(dataTm 없음, 깨진 XML, 30분 중복, 운행 종료 뒤 조회 정지)는 만든 응답으로 확인한다.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use chrono::{NaiveDate, NaiveDateTime};
-use dbr_core::api::{Client, TIMEOUT};
+use dbr_core::api::{Client, Item, TIMEOUT};
 use dbr_core::judge::{Event, Judge};
 use dbr_core::xlsx::Record;
 use flate2::read::GzDecoder;
@@ -160,6 +160,7 @@ fn replay_matches_python() {
     let mut client = server.client();
     let mut judge: Option<Judge> = None;
     let mut got = Vec::new();
+    let (mut loaded, mut map_buses) = (Vec::new(), 0);
     for line in lines {
         let kind = line["type"].as_str().unwrap();
         if kind == "records" {
@@ -197,7 +198,21 @@ fn replay_matches_python() {
         };
         server.check(line["now"].as_str().unwrap());
         got.extend(records(&events));
+        for e in &events {
+            if let Event::RouteLoaded(r) = e {
+                loaded.push((r.name.clone(), r.stations.len(), r.rtype.clone()));
+            } else if let Event::Map { buses, .. } = e {
+                map_buses += buses.len();
+            }
+        }
     }
+    // 지도 자료: 6개 노선 모두 정류소를 받았고, 버스 위치가 지도로 갔다
+    assert_eq!(loaded.len(), 6, "{loaded:?}");
+    assert!(
+        loaded.iter().all(|(_, n, t)| *n > 0 && !t.is_empty()),
+        "{loaded:?}"
+    );
+    assert!(map_buses > 0);
     let expected: Vec<[String; 5]> = serde_json::from_reader(
         File::open(fixture("capture_20261209_141955.expected.json")).unwrap(),
     )
@@ -333,7 +348,18 @@ fn init_with(
         .map(|(i, n)| ((*i).to_owned(), (*n).to_owned()))
         .collect();
     let events = judge.init_routes(client, &selected);
-    assert_eq!(events, []);
+    let names: Vec<String> = selected.iter().map(|(_, n)| n.clone()).collect();
+    assert_eq!(events[0], Event::RoutesFound(names.clone()));
+    let loaded: Vec<String> = events[1..]
+        .iter()
+        .map(|e| {
+            let Event::RouteLoaded(r) = e else {
+                panic!("노선 준비 이벤트가 아님: {e:?}");
+            };
+            r.name.clone()
+        })
+        .collect();
+    assert_eq!(loaded, names);
     server.check("노선 준비");
 }
 
@@ -384,6 +410,206 @@ fn rec(time: &str, kind: &str, stop: &str, route: &str, car: &str) -> Record {
         route: route.into(),
         car: car.into(),
     }
+}
+
+/// 노선 하나(정류소 2개: 순번 뒤섞임, 회차·거리, 노선 정보 전부)를 준비한다.
+fn init_detail(server: &Server, client: &mut Client, judge: &mut Judge) -> Vec<Event> {
+    let mut calls = vec![call(
+        "/busRouteInfo/getBusRouteList",
+        &[("strSrch", "0")],
+        ok(&[vec![
+            ("busRouteId", "R1"),
+            ("busRouteNm", "가"),
+            ("corpNm", "대진여객"),
+        ]]),
+    )];
+    for q in ["1", "2", "3", "4", "5", "6", "7", "8", "9"] {
+        calls.push(no_data("/busRouteInfo/getBusRouteList", &[("strSrch", q)]));
+    }
+    // 정류소는 순번 순으로 정렬, transYn 소문자도 회차
+    calls.push(call(
+        "/busRouteInfo/getStaionByRoute",
+        &[("busRouteId", "R1")],
+        ok(&[
+            vec![
+                ("seq", "2"),
+                ("station", "ST2"),
+                ("stationNm", "B"),
+                ("arsId", "01002"),
+                ("transYn", "y"),
+                ("fullSectDist", "350"),
+            ],
+            vec![
+                ("seq", "1"),
+                ("station", "ST1"),
+                ("stationNm", "A"),
+                ("arsId", ""),
+                ("transYn", "N"),
+                ("fullSectDist", "0"),
+            ],
+        ]),
+    ));
+    calls.push(call(
+        "/busRouteInfo/getRouteInfo",
+        &[("busRouteId", "R1")],
+        ok(&[vec![
+            ("corpNm", "대진여객(주)"),
+            ("firstBusTm", "20261209043000"),
+            ("lastBusTm", "20261209230000"),
+            ("routeType", " 4 "),
+            ("length", "12.5"),
+        ]]),
+    ));
+    server.expect(calls);
+    let events = judge.init_routes(client, &[("R1".into(), "가".into())]);
+    server.check("노선 준비");
+    events
+}
+
+#[test]
+fn route_details_for_log_and_map() {
+    let server = Server::start();
+    let mut client = server.client();
+    let mut judge = Judge::new(at(14, 0));
+    let events = init_detail(&server, &mut client, &mut judge);
+    let [Event::RoutesFound(names), Event::RouteLoaded(route)] = events.as_slice() else {
+        panic!("{events:?}");
+    };
+    assert_eq!(names, &["가"]);
+    assert_eq!(
+        (
+            route.corp.as_str(),
+            route.rtype.as_str(),
+            route.length.as_str()
+        ),
+        ("대진여객(주)", "4", "12.5")
+    );
+    assert_eq!(
+        (route.first_bus.as_deref(), route.last_bus.as_deref()),
+        (Some("04:30"), Some("23:00"))
+    );
+    let stops: Vec<_> = route
+        .stations
+        .iter()
+        .map(|s| {
+            (
+                s.seq,
+                s.name.as_str(),
+                s.ars.as_str(),
+                s.id.as_str(),
+                s.turn,
+                s.dist.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        stops,
+        [
+            (1, "A", "", "ST1", false, "0"),
+            (2, "B", "01002", "ST2", true, "350")
+        ]
+    );
+    // 원본 로그: 첫 정류소 번호가 비면 "?"
+    assert_eq!(
+        (
+            route.first_stop().name.as_str(),
+            route.first_stop().ars.as_str()
+        ),
+        ("A", "?")
+    );
+    assert_eq!(
+        (
+            route.last_stop().name.as_str(),
+            route.last_stop().ars.as_str()
+        ),
+        ("B", "01002")
+    );
+}
+
+#[test]
+fn map_data_from_positions_and_speeds() {
+    let server = Server::start();
+    let mut client = server.client();
+    let mut judge = Judge::new(at(14, 0));
+    init_detail(&server, &mut client, &mut judge);
+    let bus = [
+        ("vehId", "111"),
+        ("plainNo", "서울1"),
+        ("busType", "1"),
+        ("lastStnId", "ST9"),
+        ("sectDist", "120"),
+        ("islastyn", "0"),
+        ("lastStTm", "5"),
+        ("congetion", "3"),
+    ];
+    server.expect(vec![
+        call(
+            "/buspos/getBusPosByRtid",
+            &[("busRouteId", "R1")],
+            ok(&[bus.to_vec()]),
+        ),
+        // 구간 속도: 비면 -1, 순번이 없으면 0, 순번·속도가 숫자가 아니면 뺀다 (원본 【6-34】)
+        call(
+            "/busRouteInfo/getStaionByRoute",
+            &[("busRouteId", "R1")],
+            ok(&[
+                vec![("seq", "1"), ("sectSpd", "8.5")],
+                vec![("seq", "2"), ("sectSpd", "")],
+                vec![("sectSpd", "30")],
+                vec![("seq", " "), ("sectSpd", "1")],
+                vec![("seq", "x"), ("sectSpd", "1")],
+                vec![("seq", "3"), ("sectSpd", "abc")],
+            ]),
+        ),
+        call(
+            "/buspos/getBusPosByRouteSt",
+            &[("busRouteId", "R1"), ("startOrd", "1"), ("endOrd", "2")],
+            ok(&[]),
+        ),
+    ]);
+    let events = judge.step(&mut client, at(14, 0));
+    server.check("갱신");
+    let want_bus: Item = bus
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    assert_eq!(
+        events,
+        [Event::Map {
+            route: "가".into(),
+            speeds: HashMap::from([(1, 8.5), (2, -1.0), (0, 30.0)]),
+            buses: vec![want_bus],
+        }]
+    );
+
+    // 구간 속도를 못 받으면 빈 속도로 지도만 갱신 (원본 sect_speeds = {}). 깨진 응답은 보조 키로 한 번 더
+    let broken = || {
+        call(
+            "/busRouteInfo/getStaionByRoute",
+            &[("busRouteId", "R1")],
+            "<broken".into(),
+        )
+    };
+    server.expect(vec![
+        call(
+            "/buspos/getBusPosByRtid",
+            &[("busRouteId", "R1")],
+            ok(&[bus.to_vec()]),
+        ),
+        broken(),
+        broken(),
+        call(
+            "/buspos/getBusPosByRouteSt",
+            &[("busRouteId", "R1"), ("startOrd", "1"), ("endOrd", "2")],
+            ok(&[]),
+        ),
+    ]);
+    let events = judge.step(&mut client, at(14, 1));
+    server.check("속도 실패");
+    assert!(
+        matches!(&events[..], [Event::Map { speeds, .. }] if speeds.is_empty()),
+        "{events:?}"
+    );
 }
 
 #[test]
@@ -551,10 +777,13 @@ fn closed_route_stops_polling_until_5_minutes_before_first_bus() {
     server.check("01:00");
     assert_eq!(
         events,
-        [Event::Suspended {
-            route: "가".into(),
-            first: "04:30".into()
-        }]
+        [
+            cleared(),
+            Event::Suspended {
+                route: "가".into(),
+                first: "04:30".into()
+            }
+        ]
     );
     // 정지 중에는 아무것도 부르지 않는다
     assert_eq!(judge.step(&mut client, at(4, 24)), []);
@@ -567,6 +796,13 @@ fn closed_route_stops_polling_until_5_minutes_before_first_bus() {
     let events = judge.step(&mut client, at(4, 25));
     server.check("04:25");
     assert_eq!(records(&events).len(), 1);
+}
+
+/// 버스가 없어 지도에서 버스를 지운다 (원본 `sig_clear_map`)
+fn cleared() -> Event {
+    Event::MapCleared {
+        route: "가".into()
+    }
 }
 
 fn closed_calls() -> Vec<Call> {
@@ -600,14 +836,14 @@ fn new_day_releases_suspended_routes() {
     };
     assert_eq!(
         judge.step(&mut client, on(9, 23, 50)),
-        std::slice::from_ref(&suspended)
+        [cleared(), suspended.clone()]
     );
     server.check("23:50");
     // 다음 날 04:25까지 정지였지만 날짜가 바뀌면 원본처럼 풀고 다시 묻는다
     server.expect(closed_calls());
     assert_eq!(
         judge.step(&mut client, on(10, 0, 10)),
-        [Event::NewDay, suspended]
+        [Event::NewDay, cleared(), suspended]
     );
     server.check("00:10");
 }
@@ -632,10 +868,13 @@ fn unknown_first_bus_is_asked_and_bad_one_waits_30_minutes() {
     server.expect(calls);
     assert_eq!(
         judge.step(&mut client, at(14, 0)),
-        [Event::Suspended {
-            route: "가".into(),
-            first: "04:30".into(),
-        }]
+        [
+            cleared(),
+            Event::Suspended {
+                route: "가".into(),
+                first: "04:30".into(),
+            }
+        ]
     );
     server.check("첫차 조회");
 
@@ -652,12 +891,12 @@ fn unknown_first_bus_is_asked_and_bad_one_waits_30_minutes() {
     };
     init_with(&server, &mut client, &mut judge, &[("R1", "가")], bad);
     server.expect(closed_calls());
-    assert_eq!(judge.step(&mut client, at(14, 0)), []);
+    assert_eq!(judge.step(&mut client, at(14, 0)), [cleared()]);
     server.check("14:00");
     assert_eq!(judge.step(&mut client, at(14, 29)), []);
     server.check("14:29");
     server.expect(closed_calls());
-    assert_eq!(judge.step(&mut client, at(14, 30)), []);
+    assert_eq!(judge.step(&mut client, at(14, 30)), [cleared()]);
     server.check("14:30");
 }
 

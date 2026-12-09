@@ -14,7 +14,7 @@ use crate::xlsx::Record;
 pub const CORP_NAME: &str = "대진여객";
 
 /// 판정이 알리는 일. 화면은 이것으로 로그·기록 표를 만든다.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// 운행 기록 한 행. `status`: 로그·기록 표에 쓰는 "[정류소(번호) 출발]" 같은 설명
     Record { record: Record, status: String },
@@ -24,8 +24,21 @@ pub enum Event {
     LimitWarning,
     /// 날짜가 바뀌어 호출 현황을 넘기고 조회 정지를 풀었다
     NewDay,
+    /// 노선 검색으로 찾은 노선 이름들, 노선 번호 순 (원본 "노선 N개 확인")
+    RoutesFound(Vec<String>),
     /// 노선 검색 실패: 저장된 선택 노선으로 대신한다
     RouteListFailed,
+    /// 판정할 노선 하나를 준비했다 (원본 【6-19-1】 노선 정보 로그, 지도 정류소)
+    RouteLoaded(Box<Route>),
+    /// 버스가 있어 지도를 갱신한다 (원본 `sig_sect_speeds`·`sig_update_map`).
+    /// `speeds`: 정류소 순번 → 구간 속도 km/h (값이 비면 -1), `buses`: 위치 조회(POS1) 항목 그대로
+    Map {
+        route: String,
+        speeds: HashMap<i64, f64>,
+        buses: Vec<Item>,
+    },
+    /// 버스가 없어 지도에서 버스를 지운다 (원본 `sig_clear_map`)
+    MapCleared { route: String },
     /// 선택했지만 검색에 없는 노선 이름들
     RoutesGone(Vec<String>),
     /// 정류소 목록을 못 받아 이 노선은 출발·도착을 판정하지 못한다
@@ -34,19 +47,35 @@ pub enum Event {
     Skipped { route: String },
 }
 
-/// 정류소 하나: 이름, 정류소 번호(arsId), 정류소 ID(station, 위치 응답의 `lastStnId`와 비교).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Stop {
-    name: String,
-    ars: String,
-    id: String,
+/// 정류소 하나 (원본 【6-19-1】 `stations` 항목).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stop {
+    /// 순번 (`seq`, 숫자가 아니면 목록 위치)
+    pub seq: u64,
+    pub name: String,
+    /// 정류소 번호 (`arsId`)
+    pub ars: String,
+    /// 정류소 ID (`station`, 위치 응답의 `lastStnId`와 비교)
+    pub id: String,
+    /// 회차 정류소 (`transYn`이 Y)
+    pub turn: bool,
+    /// 앞 정류소부터 거리 m (`fullSectDist` 글자 그대로)
+    pub dist: String,
 }
 
-/// 판정에 쓰는 노선 정보 (원본 `_load_route_detail`의 반환 중 판정에 쓰는 것).
+/// 노선 정보 (원본 `_load_route_detail`의 반환).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Route {
     pub name: String,
     pub id: String,
+    /// 정류소 목록, 순번 순 (지도)
+    pub stations: Vec<Stop>,
+    /// 노선 종류 코드 (`routeType`, 없으면 "3")
+    pub rtype: String,
+    /// 노선 길이 (`length` 글자 그대로)
+    pub length: String,
+    /// 운수사 (`corpNm`, 없으면 대진여객)
+    pub corp: String,
     /// 정류소 수, 목록을 못 받으면 100 (도착 조회 구간 끝)
     stop_count: usize,
     /// 1~4번째 정류소 (출발 판정)
@@ -54,8 +83,22 @@ pub struct Route {
     /// 종점 (도착 판정)
     last: Stop,
     /// 첫차·막차 "HH:MM"
-    first_bus: Option<String>,
-    last_bus: Option<String>,
+    pub first_bus: Option<String>,
+    pub last_bus: Option<String>,
+}
+
+impl Route {
+    /// 첫 정류소 (이름·번호가 비면 "?")
+    #[must_use]
+    pub fn first_stop(&self) -> &Stop {
+        &self.departs[0]
+    }
+
+    /// 종점 (이름·번호가 비면 "?")
+    #[must_use]
+    pub fn last_stop(&self) -> &Stop {
+        &self.last
+    }
 }
 
 /// 하루 종일 도는 판정 상태.
@@ -133,6 +176,9 @@ impl Judge {
             found = selected.to_vec();
         } else {
             found.sort_by_key(|(_, name)| route_sort_key(name));
+            self.events.push(Event::RoutesFound(
+                found.iter().map(|(_, name)| name.clone()).collect(),
+            ));
         }
         let gone: Vec<String> = selected
             .iter()
@@ -157,7 +203,7 @@ impl Judge {
             Reply::Items(items) => items,
             Reply::NoData | Reply::Failed { .. } => Vec::new(),
         };
-        let mut stations: Vec<(u64, Stop)> = Vec::new();
+        let mut stations: Vec<Stop> = Vec::new();
         for it in &items {
             let field = |tag: &str| text(it, tag).trim().to_owned();
             let seq = field("seq");
@@ -167,31 +213,41 @@ impl Judge {
                 stations.len() as u64 + 1
             };
             let name = field("stationNm");
-            stations.push((
+            stations.push(Stop {
                 seq,
-                Stop {
-                    name: if name.is_empty() { "?".into() } else { name },
-                    ars: field("arsId"),
-                    id: field("station"),
-                },
-            ));
+                name: if name.is_empty() { "?".into() } else { name },
+                ars: field("arsId"),
+                id: field("station"),
+                turn: field("transYn").to_uppercase() == "Y",
+                dist: field("fullSectDist"),
+            });
         }
-        stations.sort_by_key(|(seq, _)| *seq);
+        stations.sort_by_key(|s| s.seq);
         let (mut first_bus, mut last_bus) = (None, None);
+        let (mut corp, mut rtype, mut length) =
+            (CORP_NAME.to_owned(), "3".to_owned(), String::new());
         if let Reply::Items(info) = self.fetch(api, Endpoint::Rinf, &[("busRouteId", id)]) {
+            if let Some(c) = first_text(&info, "corpNm").filter(|c| !c.is_empty()) {
+                corp = c;
+            }
             first_bus = first_text(&info, "firstBusTm")
                 .filter(|s| !s.is_empty())
                 .map(format_hhmm);
             last_bus = first_text(&info, "lastBusTm")
                 .filter(|s| !s.is_empty())
                 .map(format_hhmm);
+            rtype = first_text(&info, "routeType")
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty())
+                .unwrap_or(rtype);
+            length = first_text(&info, "length").unwrap_or_default();
         }
         if stations.is_empty() {
             self.events.push(Event::NoStations {
                 route: name.to_owned(),
             });
         }
-        let at = |i: Option<usize>| i.and_then(|i| stations.get(i)).map(|(_, s)| s);
+        let at = |i: Option<usize>| i.and_then(|i| stations.get(i));
         // 1·2번째·종점은 번호가 비어도 "?", 3·4번째는 정류소가 있으면 그대로 (원본과 같게)
         let named = |s: Option<&Stop>| Stop {
             name: s.map_or("?", |s| &s.name).to_owned(),
@@ -200,19 +256,22 @@ impl Judge {
                 .filter(|a| !a.is_empty())
                 .unwrap_or("?")
                 .to_owned(),
-            id: s.map_or_default(|s| s.id.clone()),
+            ..s.cloned().unwrap_or_default()
         };
         let plain = |s: Option<&Stop>| {
             s.cloned().unwrap_or(Stop {
                 name: "?".into(),
                 ars: "?".into(),
-                id: String::new(),
+                ..Stop::default()
             })
         };
         let n = stations.len();
-        Route {
+        let route = Route {
             name: name.to_owned(),
             id: id.to_owned(),
+            rtype,
+            length,
+            corp,
             stop_count: if n == 0 { 100 } else { n },
             departs: [
                 named(at(Some(0))),
@@ -223,7 +282,11 @@ impl Judge {
             last: named(at(n.checked_sub(1))),
             first_bus,
             last_bus,
-        }
+            stations,
+        };
+        self.events
+            .push(Event::RouteLoaded(Box::new(route.clone())));
+        route
     }
 
     /// 갱신 한 번 (원본 【6-34】). `now`: 이 갱신의 시각.
@@ -265,11 +328,22 @@ impl Judge {
             Reply::Items(items) => items,
         };
         if buses.is_empty() {
+            self.events.push(Event::MapCleared {
+                route: route.name.clone(),
+            });
             self.suspend_if_closed(api, route, now);
         } else {
             self.departures(route, &buses, now);
             // 구간 속도: 지도용 (원본도 판정에는 쓰지 않는다)
-            self.fetch(api, Endpoint::Slst, &[("busRouteId", rid)]);
+            let speeds = match self.fetch(api, Endpoint::Slst, &[("busRouteId", rid)]) {
+                Reply::Items(items) => sect_speeds(&items),
+                Reply::NoData | Reply::Failed { .. } => HashMap::new(),
+            };
+            self.events.push(Event::Map {
+                route: route.name.clone(),
+                speeds,
+                buses,
+            });
         }
         let end = route.stop_count.to_string();
         let params = [
@@ -439,6 +513,29 @@ fn text<'a>(item: &'a Item, tag: &str) -> &'a str {
 /// 원본 `findtext(".//tag")`: 그 요소가 처음 나오는 항목의 글자.
 fn first_text(items: &[Item], tag: &str) -> Option<String> {
     items.iter().find_map(|it| it.get(tag)).cloned()
+}
+
+/// 정류소 순번 → 구간 속도 (원본 【6-34】): 순번이 정수가 아니거나 속도가 실수가 아니면 뺀다, 속도가 비면 -1.
+/// 원본 `int`·`float`와 달리 `1_0` 같은 밑줄 숫자는 뺀다(API가 쓰지 않음).
+fn sect_speeds(items: &[Item]) -> HashMap<i64, f64> {
+    let mut speeds = HashMap::new();
+    for it in items {
+        // 원본 `(findtext("seq") or "0").strip()`: 공백뿐이면 빈 글자가 되어 뺀다
+        let seq = Some(text(it, "seq"))
+            .filter(|s| !s.is_empty())
+            .unwrap_or("0")
+            .trim();
+        let spd = text(it, "sectSpd").trim();
+        let spd = if spd.is_empty() {
+            Ok(-1.0)
+        } else {
+            spd.parse()
+        };
+        if let (Ok(seq), Ok(spd)) = (seq.parse(), spd) {
+            speeds.insert(seq, spd);
+        }
+    }
+    speeds
 }
 
 /// 운행 시간 안인지 (원본: 첫·막차를 못 읽으면 밖으로 본다).

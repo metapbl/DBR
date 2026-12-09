@@ -70,6 +70,24 @@ pub enum Reply {
     Failed { warn_limit: bool },
 }
 
+/// 인증키 확인 결과 (원본 【6-18】 `_test_key`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyCheck {
+    /// headerCd 0·3·4
+    Valid,
+    /// 한도 초과 — 유효로 본다
+    Limit,
+    /// 등록되지 않은 인증키
+    Rejected,
+    /// 그 밖의 headerCd (원본 "오류코드: {code}")
+    Code(String),
+    /// 응답을 못 받았거나 XML이 아님. 원본은 예외 문구를 보이지만 키가 든 URL이 섞여 내용은 버린다 (D014)
+    Error,
+}
+
+/// 미등록 키로 보는 응답 문구 (원본 【6-18】, 대문자로 비교).
+const REJECT_PATTERNS: [&str; 3] = ["NOT REGISTERED", "UNREGISTERED", "SERVICE KEY IS NOT"];
+
 /// 한도 초과로 보는 응답 문구 (대문자로 비교).
 /// 원본 목록의 `<headerCd>22</headerCd>`는 대문자로 바꾼 응답과 비교해 맞은 적이 없어 넣지 않는다.
 const LIMIT_PATTERNS: [&str; 4] = ["TOO MANY", "LIMITED NUMBER", "LIMITED_NUMBER", "RATE LIMIT"];
@@ -158,6 +176,36 @@ impl Client {
         let warn_limit = limited > 0 && limited >= tried && !self.limit_warned;
         self.limit_warned |= warn_limit;
         Reply::Failed { warn_limit }
+    }
+
+    /// 인증키 하나를 노선 검색("143")으로 확인한다 (원본 【6-18】 `_test_key`). 들고 있는 키는 쓰지 않는다.
+    /// 원본처럼 키를 풀지 않고 그대로 보낸다(`fetch`만 `%XX`를 푼다). 시간 제한은 원본 8초 대신 이 호출기의 값.
+    pub fn check_key(&mut self, key: &str) -> KeyCheck {
+        let url = format!("{}{}", self.base, Endpoint::Srch.path());
+        let request = self
+            .agent
+            .get(&url)
+            .query("ServiceKey", key)
+            .query("strSrch", "143");
+        let Ok(mut response) = request.call() else {
+            return KeyCheck::Error;
+        };
+        let Ok(text) = response.body_mut().read_to_string() else {
+            return KeyCheck::Error;
+        };
+        self.stats_today[Endpoint::Srch as usize] += 1;
+        let upper = text.to_uppercase();
+        if LIMIT_PATTERNS.iter().any(|p| upper.contains(p)) {
+            return KeyCheck::Limit;
+        }
+        if REJECT_PATTERNS.iter().any(|p| upper.contains(p)) {
+            return KeyCheck::Rejected;
+        }
+        match parse(&text).map(|doc| doc.header_cd.trim().to_owned()) {
+            None => KeyCheck::Error,
+            Some(cd) if matches!(cd.as_str(), "0" | "3" | "4") => KeyCheck::Valid,
+            Some(cd) => KeyCheck::Code(cd),
+        }
     }
 }
 
@@ -499,6 +547,46 @@ mod tests {
         assert!(parse("<r><a></r>").is_none());
         assert!(parse("<r>").is_none());
         assert!(parse("plain").is_none());
+    }
+
+    #[test]
+    fn api_check_key_like_original() {
+        let (base, seen) = serve(vec![
+            header("0", "정상적으로 처리되었습니다."),
+            header("4", "결과가 없습니다."),
+            header("8", "요청 제한"),
+            Answer::Http(200, "<OpenAPI_ServiceResponse><returnAuthMsg>SERVICE_KEY_IS_NOT_REGISTERED_ERROR</returnAuthMsg></OpenAPI_ServiceResponse>".into()),
+            Answer::Http(500, "SERVICE KEY IS NOT REGISTERED ERROR.".into()),
+            Answer::Http(200, "<r><headerCd>22</headerCd><headerMsg>LIMITED NUMBER OF SERVICE REQUESTS EXCEEDS ERROR.</headerMsg></r>".into()),
+            Answer::Http(200, "plain".into()),
+            Answer::Hang,
+        ]);
+        let mut c = client(&base, "", "");
+        let got: Vec<KeyCheck> = (0..8).map(|_| c.check_key(MAIN)).collect();
+        assert_eq!(
+            got,
+            [
+                KeyCheck::Valid,
+                KeyCheck::Valid,
+                KeyCheck::Code("8".into()),
+                // 원본 문구는 띄어 쓴 "NOT REGISTERED"라 밑줄 형식은 headerCd 없는 오류코드가 된다
+                KeyCheck::Code(String::new()),
+                KeyCheck::Rejected,
+                KeyCheck::Limit,
+                KeyCheck::Error,
+                KeyCheck::Error,
+            ]
+        );
+        // 응답을 받은 7번만 센다
+        assert_eq!(c.stats_today, [0, 0, 0, 0, 7]);
+        let first = seen.lock().unwrap()[0].clone();
+        assert!(
+            first.starts_with("/api/rest/busRouteInfo/getBusRouteList?ServiceKey="),
+            "{first}"
+        );
+        assert!(first.ends_with("&strSrch=143"), "{first}");
+        // 원본 _test_key는 키를 풀지 않는다
+        assert_eq!(sent_keys(&seen)[0], MAIN);
     }
 
     #[test]
