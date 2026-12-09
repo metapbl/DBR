@@ -9,10 +9,13 @@ mod map;
 mod theme;
 
 use std::path::PathBuf;
+use std::time::Instant;
 
 use dbr_core::config::Config;
 
 fn main() -> eframe::Result {
+    // 진단: 환경 변수 DBR_DIAG가 있으면 실행부터의 시간과 느린 화면을 로그에 남긴다 (D054)
+    let diag = std::env::var_os("DBR_DIAG").map(|_| app::Diag::new(Instant::now()));
     let title = format!(
         "대진여객 버스 운행기록 수집 프로그램 v{}",
         env!("CARGO_PKG_VERSION")
@@ -49,6 +52,7 @@ fn main() -> eframe::Result {
                 config,
                 fonts,
                 keys,
+                diag,
             )))
         }),
     )

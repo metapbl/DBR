@@ -124,6 +124,52 @@ pub struct App {
     kogl: Option<egui::TextureHandle>,
     /// 라이선스 전문 폴더 (실행 파일 폴더의 licenses)
     licenses: PathBuf,
+    /// 진단 측정 (`DBR_DIAG`)
+    diag: Option<Diag>,
+}
+
+/// 속도 진단 (PRD §5 멈춤 측정, D054): 실행부터 첫 화면·노선목록 준비까지, 한 장 그리는 데 100ms를 넘긴 횟수
+pub struct Diag {
+    started: Instant,
+    shown: bool,
+    routes: bool,
+    slow: u32,
+}
+
+impl Diag {
+    pub fn new(started: Instant) -> Self {
+        Self {
+            started,
+            shown: false,
+            routes: false,
+            slow: 0,
+        }
+    }
+
+    fn since(&self) -> u128 {
+        self.started.elapsed().as_millis()
+    }
+
+    /// 매 화면: `cpu`는 직전 화면을 그린 시간(초, eframe `cpu_usage`)
+    fn frame(&mut self, cpu: Option<f32>) -> Option<String> {
+        if !self.shown {
+            self.shown = true;
+            return Some(format!("[진단] 첫 화면: 실행부터 {}ms", self.since()));
+        }
+        let ms = cpu? * 1000.0;
+        (ms > 100.0).then(|| {
+            self.slow += 1;
+            format!("[진단] 화면 한 장 {ms:.0}ms — 100ms 초과 {}회", self.slow)
+        })
+    }
+
+    /// 첫 노선목록 준비 (원본 "노선 초기화 완료")
+    fn routes_ready(&mut self) -> Option<String> {
+        (!self.routes).then(|| {
+            self.routes = true;
+            format!("[진단] 노선목록 준비: 실행부터 {}ms", self.since())
+        })
+    }
 }
 
 /// [도움말] 창 (원본 【6-49】【6-50】, F11 단축키)
@@ -194,6 +240,7 @@ impl App {
         config: Config,
         fonts: Option<FontDefinitions>,
         (keys, notice): (Keys, Option<&'static str>),
+        diag: Option<Diag>,
     ) -> Self {
         let ctx = cc.egui_ctx.clone();
         let mut log = Log::default();
@@ -279,6 +326,7 @@ impl App {
             help: None,
             kogl: None,
             licenses,
+            diag,
         }
     }
 
@@ -298,6 +346,29 @@ impl App {
         self.log.push(Local::now().time(), text);
     }
 
+    /// 노선 준비 끝 (원본 【6-20】 `_init_route_map_panels`)
+    fn routes_ready(&mut self, list: Vec<(String, String)>, selected: Vec<(String, String)>) {
+        self.route_list = list;
+        // 원본: 목록에 없는 선택 노선은 빼고 저장
+        self.config.selected = selected;
+        self.save_config();
+        let selected = &self.config.selected;
+        self.maps
+            .retain(|name, _| selected.iter().any(|(_, n)| n == name));
+        self.ready = true;
+        if self
+            .map_route
+            .as_ref()
+            .is_none_or(|m| !self.config.selected.iter().any(|(_, n)| n == m))
+        {
+            self.map_route = self.config.selected.first().map(|(_, n)| n.clone());
+        }
+        self.auto_start();
+        if let Some(line) = self.diag.as_mut().and_then(Diag::routes_ready) {
+            self.note(&line);
+        }
+    }
+
     fn handle_updates(&mut self) {
         while let Ok(update) = self.updates.try_recv() {
             self.log.update(Local::now().time(), &update);
@@ -305,24 +376,7 @@ impl App {
                 self.keys_checked(main, back.as_ref());
             }
             match update {
-                Update::RoutesReady { list, selected } => {
-                    self.route_list = list;
-                    // 원본: 목록에 없는 선택 노선은 빼고 저장
-                    self.config.selected = selected;
-                    self.save_config();
-                    let selected = &self.config.selected;
-                    self.maps
-                        .retain(|name, _| selected.iter().any(|(_, n)| n == name));
-                    self.ready = true;
-                    if self
-                        .map_route
-                        .as_ref()
-                        .is_none_or(|m| !self.config.selected.iter().any(|(_, n)| n == m))
-                    {
-                        self.map_route = self.config.selected.first().map(|(_, n)| n.clone());
-                    }
-                    self.auto_start();
-                }
+                Update::RoutesReady { list, selected } => self.routes_ready(list, selected),
                 Update::Judge(Event::RouteLoaded(r)) => {
                     // [노선] 체크로 하나 더한 노선 (노선 준비 중의 노선 정보는 RoutesReady가 끝을 알린다)
                     if !self.ready && self.config.selected.iter().any(|(id, _)| *id == r.id) {
@@ -1017,7 +1071,14 @@ fn record_table(ui: &mut Ui, id: &str, title: &str, rows: &[Row]) {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        if let Some(line) = self
+            .diag
+            .as_mut()
+            .and_then(|d| d.frame(frame.info().cpu_usage))
+        {
+            self.note(&line);
+        }
         self.handle_updates();
         self.handle_vault();
         // 창 닫기는 묻고 닫는다 (원본 【6-51】)
@@ -1317,5 +1378,23 @@ mod tests {
             assert!(font.size >= MIN_TEXT, "{style:?} {}", font.size);
         }
         assert!((MIN_TEXT - 9.0 * 96.0 / 72.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn diag_counts_frames_over_100ms() {
+        let mut d = Diag::new(Instant::now());
+        assert!(
+            d.frame(None)
+                .is_some_and(|l| l.starts_with("[진단] 첫 화면: 실행부터 "))
+        );
+        assert_eq!(d.frame(Some(0.016)), None);
+        assert_eq!(d.frame(Some(0.1)), None);
+        assert_eq!(
+            d.frame(Some(0.15)).as_deref(),
+            Some("[진단] 화면 한 장 150ms — 100ms 초과 1회")
+        );
+        assert!(d.frame(Some(0.2)).is_some_and(|l| l.ends_with("초과 2회")));
+        assert!(d.routes_ready().is_some());
+        assert_eq!(d.routes_ready(), None, "노선목록 준비는 처음 한 번만");
     }
 }
