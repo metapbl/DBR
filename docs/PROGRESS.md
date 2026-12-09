@@ -5,7 +5,7 @@
 - 갱신: 2026-12-09
 
 ## 다음 단계
-1. 작업 8 기기 단계 — 메인 인증키를 클립보드에 복사한 뒤 `tools/capture_api.py --hours 2 --interval 60` 실행 → `tools/replay_python_judge.py`로 기대 기록 → 키 없음 확인 후 작업 8 커밋. 그다음 작업 9(판정, 기록 파일 필요). 작업 10(실시간 저장)은 기록 없이도 할 수 있음
+1. 작업 8 기기 단계 — 메인 인증키를 클립보드에 복사한 뒤 `tools/capture_api.py --hours 2 --interval 60` 실행 → `tools/replay_python_judge.py`로 기대 기록 → 키 없음 확인 후 작업 8 커밋. 그다음 작업 9(판정, 기록 파일 필요). 작업 10(실시간 저장) 완료
 
 ## 열린 문제
 - 없음

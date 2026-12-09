@@ -10,7 +10,8 @@ use calamine::{Data, Reader, Xlsx, XlsxError, open_workbook};
 use quick_xml::XmlVersion;
 use quick_xml::events::Event;
 use rust_xlsxwriter::{
-    ConditionalFormatFormula, Format, FormatAlign, FormatBorder, FormatPattern, Formula, Workbook,
+    ConditionalFormatFormula, Format, FormatAlign, FormatBorder, FormatPattern, FormatUnderline,
+    Formula, Url, Workbook,
 };
 use zip::ZipArchive;
 use zip::result::ZipError;
@@ -37,6 +38,24 @@ pub struct Record {
     pub stop: String,
     pub route: String,
     pub car: String,
+}
+
+impl Record {
+    fn cells(&self) -> [&str; 5] {
+        [&self.time, &self.kind, &self.stop, &self.route, &self.car]
+    }
+}
+
+/// "출처 및 수집방법" 시트 이름 (원본 `_SRC_SHEET_NAME`).
+pub const SOURCE_SHEET: &str = "출처 및 수집방법";
+
+/// 출처 시트에 넣는 값 (원본 【6-40】 `_write_source_sheet`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    /// "수집 프로그램" 칸, 예: `DJ_Bus_Drive_Recorder v2.0.0`
+    pub program: String,
+    /// 선택 노선 이름들 (표시 순서)
+    pub routes: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -333,9 +352,13 @@ fn sheet_styles(sheet: &RouteSheet) -> Vec<[Option<Style>; 8]> {
 pub fn write_analysis(
     analysis: &Analysis,
     widths: &[(u16, f64)],
+    source: Option<&Source>,
     path: &Path,
 ) -> Result<(), rust_xlsxwriter::XlsxError> {
     let mut wb = Workbook::new();
+    if let Some(src) = source {
+        write_source_sheet(&mut wb, src)?;
+    }
     for sheet in &analysis.sheets {
         let ws = wb.add_worksheet();
         ws.set_name(&sheet.name)?;
@@ -395,6 +418,143 @@ pub fn write_analysis(
         set_width(ws, 6, 13.0)?; // "바퀴 수 미달"이 잘리지 않는 폭
     }
     wb.save(path)
+}
+
+/// 실시간·완료 기록 파일을 쓴다 (원본 【6-39】 `_core_excel_save`의 쓰기, 【6-41】 `_axs`).
+/// `sheets`: (시트 이름, 기록들) 순서대로. 기록이 없는 시트는 머리글만 쓰고 꾸미지 않는다(원본 빈 표).
+///
+/// # Errors
+/// 시트 이름·쓰기 오류.
+pub fn write_live(
+    sheets: &[(String, Vec<&Record>)],
+    source: Option<&Source>,
+    path: &Path,
+) -> Result<(), rust_xlsxwriter::XlsxError> {
+    let mut wb = Workbook::new();
+    if let Some(src) = source {
+        write_source_sheet(&mut wb, src)?;
+    }
+    let header = Format::new()
+        .set_bold()
+        .set_font_size(11)
+        .set_pattern(FormatPattern::Solid)
+        .set_background_color(0x00DD_EBF7)
+        .set_align(FormatAlign::Center)
+        .set_align(FormatAlign::VerticalCenter);
+    for (name, rows) in sheets {
+        let ws = wb.add_worksheet();
+        ws.set_name(name)?;
+        for (c, h) in (0u16..).zip(DATA_COLS) {
+            if rows.is_empty() {
+                ws.write_string(0, c, h)?;
+            } else {
+                ws.write_string_with_format(0, c, h, &header)?;
+            }
+        }
+        for (r, rec) in (1u32..).zip(rows) {
+            for (c, v) in (0u16..).zip(rec.cells()) {
+                ws.write_string(r, c, v)?;
+            }
+        }
+        if rows.is_empty() {
+            continue;
+        }
+        for (c, h) in (0u16..).zip(DATA_COLS) {
+            let i = usize::from(c);
+            let longest = rows
+                .iter()
+                .map(|r| r.cells()[i].chars().count())
+                .chain([h.chars().count()])
+                .max()
+                .unwrap_or(0);
+            // 열별 덧셈 (원본 _axs의 cw): 운행시작/종료는 분석 파일과 같은 18 고정
+            let width = match c {
+                0 => longest + 1,
+                1 => 18,
+                2 => longest + 15,
+                3 => longest + 8,
+                _ => longest + 5,
+            };
+            #[expect(clippy::cast_precision_loss, reason = "열 폭은 255 이하")]
+            set_width(ws, c, width as f64)?;
+        }
+    }
+    wb.save(path)
+}
+
+/// 출처 시트를 지금 위치(맨 앞에 쓰려면 먼저)에 쓴다. URL이 든 칸에는 링크를 건다.
+fn write_source_sheet(wb: &mut Workbook, src: &Source) -> Result<(), rust_xlsxwriter::XlsxError> {
+    let target = format!(
+        "대진여객 선택 노선 {}개 ({})",
+        src.routes.len(),
+        src.routes.join("·")
+    );
+    let rows = [
+        ("■ 출처 표시", ""),
+        ("출처", "서울특별시(미래첨단교통과)"),
+        ("제공처", "공공데이터포털"),
+        ("", "https://www.data.go.kr"),
+        (
+            "이용허락범위",
+            "공공누리 제1유형(출처표시) / 제3자 권리 포함 : 저작권 표시",
+        ),
+        (
+            "이용 데이터셋",
+            "서울특별시_버스위치정보조회 서비스 (15000332)",
+        ),
+        ("", "https://www.data.go.kr/data/15000332/openapi.do"),
+        ("", "서울특별시_버스도착정보조회 서비스 (15000314)"),
+        ("", "https://www.data.go.kr/data/15000314/openapi.do"),
+        ("", "서울특별시_정류소정보조회 서비스 (15000303)"),
+        ("", "https://www.data.go.kr/data/15000303/openapi.do"),
+        ("", "서울특별시_노선정보조회 서비스 (15000193)"),
+        ("", "https://www.data.go.kr/data/15000193/openapi.do"),
+        ("", ""),
+        ("■ 수집 방법", ""),
+        ("수집 프로그램", src.program.as_str()),
+        ("수집 대상", target.as_str()),
+        ("소스 코드", "https://github.com/metapbl/DBR"),
+        ("", ""),
+        ("■ 유의사항", ""),
+        (
+            "",
+            "실시간 API 응답을 기록한 것으로 통신 상태에 따라 누락·오차가 있을 수 있습니다.",
+        ),
+        (
+            "",
+            "본 자료를 외부에 제공·공표할 때에는 위 출처를 함께 표기하시기 바랍니다.",
+        ),
+    ];
+    let bold = Format::new().set_bold();
+    let link = Format::new()
+        .set_font_color(0x0005_63C1)
+        .set_underline(FormatUnderline::Single);
+    let ws = wb.add_worksheet();
+    ws.set_name(SOURCE_SHEET)?;
+    for (r, (a, b)) in (0u32..).zip(rows) {
+        if a.starts_with('■') {
+            ws.write_string_with_format(r, 0, a, &bold)?;
+        } else if !a.is_empty() {
+            ws.write_string(r, 0, a)?;
+        }
+        if let Some(url) = find_url(b) {
+            ws.write_url_with_format(r, 1, Url::new(url).set_text(b), &link)?;
+        } else if !b.is_empty() {
+            ws.write_string(r, 1, b)?;
+        }
+    }
+    set_width(ws, 0, 18.0)?;
+    set_width(ws, 1, 78.0)
+}
+
+/// 글자 안의 첫 URL (원본 정규식 `https?://\S+`).
+fn find_url(text: &str) -> Option<&str> {
+    let start = ["http://", "https://"]
+        .iter()
+        .filter_map(|p| text.find(p))
+        .min()?;
+    let rest = &text[start..];
+    Some(rest.split(char::is_whitespace).next().unwrap_or(rest))
 }
 
 fn row_num(r: usize) -> Result<u32, rust_xlsxwriter::XlsxError> {

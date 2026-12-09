@@ -3,4 +3,5 @@
 pub mod analyze;
 pub mod api;
 pub mod day;
+pub mod record;
 pub mod xlsx;

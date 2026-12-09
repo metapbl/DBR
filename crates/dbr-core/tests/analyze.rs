@@ -265,7 +265,7 @@ fn analyze_format_matches_v24_golden() {
     for (day, illegal) in [("20261202", 1), ("20261205", 30), ("20261206", 2)] {
         let done = dir.join(format!("대진여객운행기록_{day}_완료.xlsx"));
         fs::copy(fixture(&format!("대진여객운행기록_{day}_완료.xlsx")), &done).unwrap();
-        let (out, got_illegal) = analyze_day_file(&done, &default_rules()).unwrap();
+        let (out, got_illegal) = analyze_day_file(&done, &default_rules(), None).unwrap();
         assert_eq!(got_illegal, illegal, "{day} 불법 횟수");
         assert!(out.ends_with(format!("대진여객운행기록_{day}_분석완료.xlsx")));
         let want = fixture(&format!("대진여객운행기록_{day}_분석완료.xlsx"));
@@ -328,7 +328,7 @@ fn analyze_format_failure_removes_temp_and_keeps_done() {
     let before = fs::read(&done).unwrap();
     fs::write(&tmp, b"half").unwrap(); // 앞선 실패로 남은 임시 파일
 
-    let err = analyze_day_file(&done, &default_rules()).unwrap_err();
+    let err = analyze_day_file(&done, &default_rules(), None).unwrap_err();
     assert!(matches!(err, AnalyzeError::BadTime(_)), "{err}");
     assert!(!tmp.exists() && !out.exists());
     assert_eq!(fs::read(&done).unwrap(), before);
@@ -343,7 +343,7 @@ fn analyze_format_never_overwrites_existing_analysis() {
     write_done(&done, "2026-12-02 05:00:00");
     fs::write(&out, b"keep").unwrap();
 
-    let err = analyze_day_file(&done, &default_rules()).unwrap_err();
+    let err = analyze_day_file(&done, &default_rules(), None).unwrap_err();
     assert!(matches!(err, AnalyzeError::Exists(_)), "{err}");
     assert_eq!(fs::read(&out).unwrap(), b"keep");
     fs::remove_dir_all(&dir).unwrap();

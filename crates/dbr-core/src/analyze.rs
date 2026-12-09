@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use chrono::NaiveDateTime;
 
 use crate::day::analysis_paths;
-use crate::xlsx::{DATA_COLS, ReadError, Record, read_done, write_analysis};
+use crate::xlsx::{DATA_COLS, ReadError, Record, Source, read_done, write_analysis};
 
 /// 노선 → (하루 운행 횟수, 교대 회차 0=없음). ini `[route_rules]`와 같은 값. 없는 노선은 불법 판정을 하지 않는다.
 pub type RouteRules = HashMap<String, (usize, usize)>;
@@ -101,7 +101,11 @@ impl From<rust_xlsxwriter::XlsxError> for AnalyzeError {
 ///
 /// # Errors
 /// 읽기·분석·쓰기·이름 바꾸기 실패, `_분석완료`가 이미 있으면 `Exists`.
-pub fn analyze_day_file(done: &Path, rules: &RouteRules) -> Result<(PathBuf, usize), AnalyzeError> {
+pub fn analyze_day_file(
+    done: &Path,
+    rules: &RouteRules,
+    source: Option<&Source>,
+) -> Result<(PathBuf, usize), AnalyzeError> {
     let (out, tmp) = analysis_paths(done);
     if out.exists() {
         return Err(AnalyzeError::Exists(out));
@@ -109,7 +113,7 @@ pub fn analyze_day_file(done: &Path, rules: &RouteRules) -> Result<(PathBuf, usi
     let result = (|| {
         let (records, widths) = read_done(done)?;
         let analysis = analyze(records, rules)?;
-        write_analysis(&analysis, &widths, &tmp)?;
+        write_analysis(&analysis, &widths, source, &tmp)?;
         fs::rename(&tmp, &out).map_err(AnalyzeError::Rename)?;
         Ok(analysis.illegal)
     })();
