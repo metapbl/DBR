@@ -64,7 +64,7 @@ pub struct Stop {
 }
 
 /// 노선 정보 (원본 `_load_route_detail`의 반환).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Route {
     pub name: String,
     pub id: String,

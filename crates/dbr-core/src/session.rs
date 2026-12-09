@@ -55,8 +55,12 @@ pub enum Command {
 pub enum Update {
     /// 판정이 알린 일
     Judge(Event),
-    /// 노선 준비 끝: [노선목록] (ID, 이름), 노선 번호 순 (원본 【6-20】 "노선 초기화 완료")
-    RoutesReady(Vec<(String, String)>),
+    /// 노선 준비 끝 (원본 【6-20】 "노선 초기화 완료"): [노선목록]과 그중 기록할 노선, 모두 (ID, 이름) 노선 번호 순.
+    /// 선택에서 목록에 없는 노선은 빠졌다 (원본은 이것을 ini에 저장)
+    RoutesReady {
+        list: Vec<(String, String)>,
+        selected: Vec<(String, String)>,
+    },
     /// 기록을 시작했다: 실시간 파일, 갱신 주기(초). 화면은 절전 안내도 함께 찍는다 (D044)
     Started {
         path: PathBuf,
@@ -180,7 +184,12 @@ impl Session {
                 let events = self.judge.init_routes(&mut self.client, &selected);
                 self.send_events(events);
                 self.ready = true;
-                self.send(Update::RoutesReady(self.judge.route_list().to_vec()));
+                let selected = self.judge.routes().iter();
+                let selected = selected.map(|r| (r.id.clone(), r.name.clone())).collect();
+                self.send(Update::RoutesReady {
+                    list: self.judge.route_list().to_vec(),
+                    selected,
+                });
             }
             Command::SetKeys { main, back } => self.client.set_keys(&main, &back),
             Command::AddRoute { id, name } => {

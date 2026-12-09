@@ -1,6 +1,8 @@
 //! 대진여객 버스 운행기록 수집 프로그램 (Rust판) 실행 파일. 화면은 계획 2에서 채운다.
 
 mod images;
+#[cfg_attr(not(test), expect(dead_code, reason = "창(작업 5)에서 쓴다"))]
+mod log;
 
 fn main() -> eframe::Result {
     let title = format!(
