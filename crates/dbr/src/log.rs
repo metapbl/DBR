@@ -68,12 +68,13 @@ pub fn lines(update: &Update) -> Vec<String> {
             .into(),
         ],
         // 원본은 확인 창 (화면이 띄운다), 중지 줄은 중지를 누른 화면이 쓴다
-        // 인증키 확인 결과는 인증키 창이 보인다
+        // 인증키 확인 결과·API 현황은 창이 보인다
         Update::NotReady
         | Update::NoRoutes
         | Update::StartFailed(_)
         | Update::Stopped
-        | Update::KeysChecked { .. } => Vec::new(),
+        | Update::KeysChecked { .. }
+        | Update::ApiStats { .. } => Vec::new(),
     }
 }
 
@@ -219,7 +220,7 @@ mod tests {
             route: "143".into(),
             car: "서울74사1234".into(),
         };
-        vec![
+        let mut all = vec![
             judge(Event::Record {
                 record,
                 status: "[A(01001) 출발]".into(),
@@ -277,27 +278,22 @@ mod tests {
             },
             Update::ConfigFailed(dbr_core::config::ConfigError::Syntax),
             Update::Woke { minutes: 40 },
-            Update::ScheduleReached {
-                start: true,
-                applied: true,
-            },
-            Update::ScheduleReached {
-                start: true,
-                applied: false,
-            },
-            Update::ScheduleReached {
-                start: false,
-                applied: true,
-            },
-            Update::ScheduleReached {
-                start: false,
-                applied: false,
+            Update::ApiStats {
+                today: [1, 2, 3, 4, 5],
+                yesterday: [0; 5],
             },
             Update::KeysChecked {
                 main: dbr_core::api::KeyCheck::Rejected,
                 back: Some(dbr_core::api::KeyCheck::Code("8".into())),
             },
-        ]
+        ];
+        // 원본 순서대로 뒤에 둔다 (시험은 끝에서부터 센다)
+        let reached = [(true, true), (true, false), (false, true), (false, false)]
+            .map(|(start, applied)| Update::ScheduleReached { start, applied });
+        let tail = all.split_off(all.len() - 2);
+        all.extend(reached);
+        all.extend(tail);
+        all
     }
 
     #[test]

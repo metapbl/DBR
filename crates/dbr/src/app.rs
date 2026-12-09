@@ -24,6 +24,7 @@ use eframe::egui::{
 use crate::dialogs::{
     self, IntervalDialog, KeyAction, KeyDialog, Outcome, RulesDialog, ScheduleDialog,
 };
+use crate::images;
 use crate::keys::{self, Keys, Verdict};
 use crate::log::Log;
 
@@ -106,6 +107,20 @@ pub struct App {
     awake: Option<keepawake::KeepAwake>,
     /// 종료를 확인했다 (다음 닫기 요청은 그대로 닫는다)
     quitting: bool,
+    /// 열린 [도움말] 창
+    help: Option<Help>,
+    /// 공공누리 마크 (프로그램 정보를 처음 열 때 만든다)
+    kogl: Option<egui::TextureHandle>,
+    /// 라이선스 전문 폴더 (실행 파일 폴더의 licenses)
+    licenses: PathBuf,
+}
+
+/// [도움말] 창 (원본 【6-49】【6-50】, F11 단축키)
+enum Help {
+    Shortcuts,
+    /// 작업 스레드 답을 기다리면 `None`
+    Api(Option<([u32; 5], [u32; 5])>),
+    Info,
 }
 
 /// 예·아니오 확인 창이 묻는 것 (원본 【6-24】【6-31】【6-44】【6-51】)
@@ -172,6 +187,7 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         let mut log = Log::default();
         let autostart = config.autostart;
+        let licenses = dir.join("licenses");
         match fonts {
             Some(f) => ctx.set_fonts(f),
             None => log.push(
@@ -236,6 +252,9 @@ impl App {
             autostart,
             awake: None,
             quitting: false,
+            help: None,
+            kogl: None,
+            licenses,
         }
     }
 
@@ -323,6 +342,11 @@ impl App {
                         }
                     } else {
                         self.stop_at = None;
+                    }
+                }
+                Update::ApiStats { today, yesterday } => {
+                    if let Some(Help::Api(stats)) = &mut self.help {
+                        *stats = Some((today, yesterday));
                     }
                 }
                 Update::Judge(_)
@@ -475,6 +499,7 @@ impl App {
                 self.confirmed(asked, ctx);
             }
         }
+        self.help_dialog(ctx);
         if let Some(text) = &self.notice {
             let response = Modal::new(Id::unique("notice")).show(ctx, |ui| {
                 ui.set_max_width(420.0);
@@ -485,6 +510,58 @@ impl App {
             if response.inner || response.should_close() {
                 self.notice = None;
             }
+        }
+    }
+
+    fn help_dialog(&mut self, ctx: &egui::Context) {
+        let open = match &self.help {
+            None => return,
+            Some(Help::Shortcuts) => {
+                let keys = [
+                    (ctx.format_shortcut(&RECORD_KEY), "기록 시작 / 기록 중지"),
+                    (
+                        ctx.format_shortcut(&FOLDER_KEY),
+                        "기록 중인 파일의 폴더 열기",
+                    ),
+                ];
+                dialogs::shortcuts(ctx, &keys)
+            }
+            Some(Help::Api(stats)) => dialogs::api_status(ctx, stats.as_ref()),
+            Some(Help::Info) => {
+                if self.kogl.is_none()
+                    && let Ok(png) = eframe::icon_data::from_png_bytes(images::KOGL)
+                {
+                    let size = [png.width as usize, png.height as usize];
+                    let image = egui::ColorImage::from_rgba_unmultiplied(size, &png.rgba);
+                    self.kogl = Some(ctx.load_texture("kogl", image, egui::TextureOptions::LINEAR));
+                }
+                let mut open = true;
+                if dialogs::program_info(ctx, self.kogl.as_ref(), &mut open) {
+                    self.open_dir(&self.licenses.clone());
+                }
+                open
+            }
+        };
+        if !open {
+            self.help = None;
+        }
+    }
+
+    /// 폴더를 연다 (원본 `_open_licenses_dir`: 없으면 아무것도 안 함, 여기선 로그 한 줄)
+    fn open_dir(&mut self, dir: &Path) {
+        if !dir.is_dir() {
+            self.note(&format!("[경고] 폴더가 없습니다: {}", dir.display()));
+            return;
+        }
+        let opener = if cfg!(windows) {
+            "explorer"
+        } else if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        if let Err(e) = Process::new(opener).arg(dir).spawn() {
+            self.note(&format!("[경고] 폴더 열기 실패: {e}"));
         }
     }
 
@@ -686,11 +763,19 @@ impl App {
                 }
             });
             ui.menu_button(MENUS[4], |ui| {
-                // 작업 8에서 창을 붙인다
-                for item in MENU_HELP {
-                    ui.add_enabled(false, egui::Button::new(item));
+                if ui.button(MENU_HELP[0]).clicked() {
+                    self.help = Some(Help::Shortcuts);
+                }
+                if ui.button(MENU_HELP[1]).clicked() {
+                    self.send(Command::ApiStats);
+                    self.help = Some(Help::Api(None));
+                }
+                if ui.button(MENU_HELP[2]).clicked() {
+                    self.help = Some(Help::Info);
                 }
             });
+            // 원본 메뉴바 오른쪽 정보 줄
+            ui.with_layout(Layout::right_to_left(Align::Center), dialogs::corner);
         });
     }
 

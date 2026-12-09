@@ -16,10 +16,6 @@ pub const BUS_LOW: [&[u8]; 2] = [
 ];
 
 /// 공공누리 마크 (원본 `GG_IMG_B64`, 335x129)
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "프로그램 정보(작업 8)에서 쓴다")
-)]
 pub const KOGL: &[u8] = include_bytes!("../../../assets/kogl.png");
 
 #[cfg(test)]

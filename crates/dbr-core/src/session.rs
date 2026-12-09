@@ -22,6 +22,8 @@ use crate::xlsx::Source;
 pub enum Command {
     /// 노선 준비 (시작 때, 인증키를 바꾼 뒤). 기록할 노선 (ID, 이름)
     LoadRoutes(Vec<(String, String)>),
+    /// API 호출 현황 (원본 【6-49】): [`Update::ApiStats`]로 답한다
+    ApiStats,
     /// 인증키 확인 (원본 【6-18】 `_test_key`, 메인→보조). 빈 보조 키는 부르지 않는다
     CheckKeys {
         main: String,
@@ -99,6 +101,11 @@ pub enum Update {
     },
     /// ini를 저장하지 못했다 (원본은 조용히 넘어감, D047 경고)
     ConfigFailed(ConfigError),
+    /// [`Command::ApiStats`] 답: `Endpoint::ALL` 순 오늘·어제 호출 수
+    ApiStats {
+        today: [u32; 5],
+        yesterday: [u32; 5],
+    },
     /// [`Command::CheckKeys`] 결과. 보조 키가 비었으면 `back`은 `None`
     KeysChecked {
         main: KeyCheck,
@@ -206,6 +213,10 @@ impl Session {
                     selected,
                 });
             }
+            Command::ApiStats => self.send(Update::ApiStats {
+                today: self.client.stats_today,
+                yesterday: self.client.stats_yesterday,
+            }),
             Command::CheckKeys { main, back } => {
                 let main = self.client.check_key(&main);
                 let back = (!back.is_empty()).then(|| self.client.check_key(&back));

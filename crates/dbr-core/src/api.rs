@@ -34,7 +34,9 @@ pub enum Endpoint {
 impl Endpoint {
     pub const ALL: [Self; 5] = [Self::Pos1, Self::Pos2, Self::Slst, Self::Rinf, Self::Srch];
 
-    fn path(self) -> &'static str {
+    /// `BASE_URL` 뒤의 경로 (API 현황 표의 URL)
+    #[must_use]
+    pub fn path(self) -> &'static str {
         match self {
             Self::Pos1 => "/buspos/getBusPosByRtid",
             Self::Pos2 => "/buspos/getBusPosByRouteSt",

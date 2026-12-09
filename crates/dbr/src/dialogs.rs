@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use chrono::{Local, NaiveDate, NaiveDateTime};
+use dbr_core::api::{BASE_URL, Endpoint};
 use eframe::egui::{
     self, Align, Align2, Button, DragValue, Grid, Id, Key, Layout, Modal, TextEdit, TextStyle, Ui,
 };
@@ -430,6 +431,302 @@ pub fn confirm(ctx: &egui::Context, title: &str, text: &str) -> Option<bool> {
     answer.or_else(|| response.should_close().then_some(false))
 }
 
+/// 정보 창 글의 한 조각: 글자 또는 링크(보이는 글자, 주소)
+pub enum Span {
+    Text(&'static str),
+    Link(&'static str, &'static str),
+}
+
+use Span::{Link, Text};
+
+/// 메뉴바 오른쪽 정보 줄 (원본 `_make_info_html`)
+pub const CORNER: [Span; 4] = [
+    Text("● 만든이 : 박 국 환 ( "),
+    Link("ggoyong2@naver.com", "mailto:ggoyong2@naver.com"),
+    Text(" )     ● 데이터 출처 : 공공데이터포털 Open API ( "),
+    Link("https://www.data.go.kr", "https://www.data.go.kr"),
+];
+const CORNER_END: &str = " )";
+
+/// 프로그램 정보 창의 절: 제목과 항목들 (원본 【6-50】). 원본과 다른 곳:
+/// Qt·PySide6 LGPL 단락 없음(D015), 인증키 보관 항목은 OS 보관소(D032), 절전 안내 추가(D044),
+/// 사용 라이브러리 이름과 글꼴 고지.
+pub const INFO: [(&str, &[&[Span]]); 3] = [
+    (
+        "■ 이용 안내",
+        &[
+            &[Text(
+                "수집 정보는 서울특별시가 공개한 버스 운행 정보이며, 중앙행정심판위원회 2022-21122(2023-05-16) 재결은 특정 버스의 위치정보를 특정 개인의 위치정보로 볼 수 없다고 판단하였습니다.",
+            )],
+            &[Text(
+                "이 프로그램은 법정 휴게시간 등 근로조건 점검을 목적으로 하며, 개별 운전자에 대한 감시 목적의 사용을 금지합니다.",
+            )],
+            &[Text(
+                "실시간 API 응답을 기록한 것으로 통신 상태에 따라 누락·오차가 있을 수 있습니다.",
+            )],
+            &[Text(
+                "수집 결과를 외부에 제공·공표할 때에는 아래 출처표시를 함께 표기하시기 바랍니다.",
+            )],
+            &[Text(
+                "PC가 절전 상태이면 기록되지 않습니다. 기록 중에는 프로그램이 절전을 막지만, 노트북 덮개를 닫거나 직접 절전하면 그동안은 기록되지 않습니다.",
+            )],
+            &[Text(
+                "입력하신 인증키는 설정 파일에 저장되지 않고 OS 보관소(Windows 자격 증명 관리자, macOS 키체인)에 보관됩니다. 같은 PC 계정을 쓰는 사람은 인증키를 볼 수 있으니 계정을 함께 쓰지 마십시오.",
+            )],
+            &[Text(
+                "인증키 관리 및 API 이용약관 준수 책임은 이용자에게 있습니다.",
+            )],
+        ],
+    ),
+    (
+        "■ 오픈소스 고지",
+        &[
+            &[Text(
+                "이 프로그램은 Rust로 만들었으며 egui·eframe, ureq, rust_xlsxwriter, calamine, keyring 등을 사용합니다. 전체 목록과 라이선스 전문은 아래 [라이선스 전문 폴더 열기] 버튼으로 확인할 수 있습니다.",
+            )],
+            &[Text(
+                "저상 버스 아이콘 글꼴 : Noto Sans KR (SIL Open Font License 1.1)",
+            )],
+            &[Text("아이콘 : 박국환 직접 제작")],
+        ],
+    ),
+    (
+        "■ 공공데이터 출처표시",
+        &[
+            &[Text(
+                "본 프로그램은 공공누리 제1유형(출처표시)에 따라 서울특별시(미래첨단교통과)가 개방한 다음 공공저작물을 이용하였습니다.",
+            )],
+            &[
+                Text("  · "),
+                Link(
+                    "서울특별시_버스위치정보조회 서비스",
+                    "https://www.data.go.kr/data/15000332/openapi.do",
+                ),
+            ],
+            &[
+                Text("  · "),
+                Link(
+                    "서울특별시_버스도착정보조회 서비스",
+                    "https://www.data.go.kr/data/15000314/openapi.do",
+                ),
+            ],
+            &[
+                Text("  · "),
+                Link(
+                    "서울특별시_정류소정보조회 서비스",
+                    "https://www.data.go.kr/data/15000303/openapi.do",
+                ),
+            ],
+            &[
+                Text("  · "),
+                Link(
+                    "서울특별시_노선정보조회 서비스",
+                    "https://www.data.go.kr/data/15000193/openapi.do",
+                ),
+            ],
+            &[
+                Text("해당 데이터는 공공데이터포털 ("),
+                Link("https://www.data.go.kr", "https://www.data.go.kr"),
+                Text(")에서 무료로 이용하실 수 있습니다."),
+            ],
+            &[
+                Text("위 데이터에는 제3자 권리가 포함되어 있어 저작권 표시가 필요합니다. ("),
+                Link(
+                    "제3자 권리 포함 : 저작권 표시",
+                    "https://ccl.cckorea.org/about/",
+                ),
+                Text(")"),
+            ],
+        ],
+    ),
+];
+
+/// 글 조각을 이어 그린다 (긴 줄은 접힌다)
+fn spans(ui: &mut Ui, parts: &[Span]) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for part in parts {
+            match part {
+                Text(t) => ui.label(*t),
+                Link(t, url) => ui.hyperlink_to(*t, *url),
+            };
+        }
+    });
+}
+
+/// 메뉴바 오른쪽 정보 줄. 오른쪽부터 채우는 자리에서 부르므로 끝 조각부터 놓는다.
+pub fn corner(ui: &mut Ui) {
+    ui.spacing_mut().item_spacing.x = 0.0;
+    ui.style_mut().override_text_style = Some(TextStyle::Small);
+    ui.add_space(8.0);
+    ui.label(CORNER_END);
+    for part in CORNER.iter().rev() {
+        match part {
+            Text(t) => ui.label(*t),
+            Link(t, url) => ui.hyperlink_to(*t, *url),
+        };
+    }
+}
+
+/// 프로그램 정보 창 (원본 【6-50】). `kogl`: 공공누리 마크 (원본 픽셀 수를 그대로 화면 크기로).
+/// [라이선스 전문 폴더 열기]를 누르면 `true`.
+pub fn program_info(
+    ctx: &egui::Context,
+    kogl: Option<&egui::TextureHandle>,
+    open: &mut bool,
+) -> bool {
+    let mut licenses = false;
+    let response = Modal::new(Id::unique("program_info")).show(ctx, |ui| {
+        ui.set_width(660.0);
+        egui::ScrollArea::vertical()
+            .max_height(ctx.content_rect().height() * 0.75)
+            .show(ui, |ui| {
+                ui.heading(format!(
+                    "대진여객 버스 운행기록 수집 프로그램 v{}",
+                    env!("CARGO_PKG_VERSION")
+                ));
+                spans(
+                    ui,
+                    &[
+                        Text("Copyright © 2026 박국환 ("),
+                        Link("ggoyong2@naver.com", "mailto:ggoyong2@naver.com"),
+                        Text(")"),
+                    ],
+                );
+                spans(
+                    ui,
+                    &[
+                        Text("저장소 : "),
+                        Link(
+                            "https://github.com/metapbl/DBR",
+                            "https://github.com/metapbl/DBR",
+                        ),
+                    ],
+                );
+                ui.label("이 프로그램은 MIT 라이선스로 배포됩니다.");
+                for (title, items) in &INFO {
+                    ui.add_space(18.0);
+                    ui.strong(*title);
+                    for item in *items {
+                        // "  · "로 시작하는 줄은 앞 항목에 딸린 줄 (원본 `<br>&nbsp;&nbsp;·`)
+                        let sub = matches!(item.first(), Some(Text(t)) if t.starts_with("  ·"));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(if sub { "   " } else { "•" });
+                            spans(ui, item);
+                        });
+                    }
+                }
+                if let Some(mark) = kogl {
+                    ui.add_space(8.0);
+                    ui.vertical_centered(|ui| {
+                        // 원본처럼 늘이거나 줄이지 않는다 (공공누리 마크, D015)
+                        ui.add(egui::Image::new(mark).fit_to_exact_size(mark.resolution_vec2()));
+                    });
+                }
+            });
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.button("라이선스 전문 폴더 열기").clicked() {
+                licenses = true;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("닫기").clicked() {
+                    *open = false;
+                }
+            });
+        });
+    });
+    if response.should_close() {
+        *open = false;
+    }
+    licenses
+}
+
+/// API 현황 표의 구분 (원본 【6-49】, `Endpoint::ALL` 순)
+pub const API_LABELS: [&str; 5] = [
+    "운행 출발 판정 API",
+    "종점 도착 판정 API",
+    "노선 정류소 목록 API",
+    "버스 노선 정보 API",
+    "버스 노선 검색 API (인증키 검증용)",
+];
+
+/// 세 자리마다 쉼표 (원본 `f"{n:,}회"`)
+pub fn count(n: u32) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out + "회"
+}
+
+/// API 현황 창. `stats`: 작업 스레드 답을 기다리는 중이면 `None`. 닫으면 `false`
+pub fn api_status(ctx: &egui::Context, stats: Option<&([u32; 5], [u32; 5])>) -> bool {
+    let mut open = true;
+    let response = Modal::new(Id::unique("api_status")).show(ctx, |ui| {
+        ui.set_width(750.0);
+        ui.heading("API 현황");
+        match stats {
+            None => {
+                ui.weak("불러오는 중...");
+            }
+            Some((today, yesterday)) => {
+                Grid::new("api_grid")
+                    .striped(true)
+                    .num_columns(4)
+                    .spacing([16.0, 6.0])
+                    .show(ui, |ui| {
+                        for head in ["구분", "API URL", "오늘", "어제"] {
+                            ui.strong(head);
+                        }
+                        ui.end_row();
+                        for (i, endpoint) in Endpoint::ALL.iter().enumerate() {
+                            ui.label(API_LABELS[i]);
+                            ui.label(format!("{BASE_URL}{}", endpoint.path()));
+                            ui.label(count(today[i]));
+                            ui.label(count(yesterday[i]));
+                            ui.end_row();
+                        }
+                    });
+            }
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.button("닫기").clicked() {
+                open = false;
+            }
+        });
+    });
+    open && !response.should_close()
+}
+
+/// 단축키 창 (F11). (단축키, 하는 일). 닫으면 `false`
+pub fn shortcuts(ctx: &egui::Context, keys: &[(String, &str)]) -> bool {
+    let mut open = true;
+    let response = Modal::new(Id::unique("shortcuts")).show(ctx, |ui| {
+        ui.heading("단축키");
+        Grid::new("shortcut_grid")
+            .num_columns(2)
+            .spacing([24.0, 6.0])
+            .show(ui, |ui| {
+                for (key, what) in keys {
+                    ui.strong(key.as_str());
+                    ui.label(*what);
+                    ui.end_row();
+                }
+            });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.button("닫기").clicked() {
+                open = false;
+            }
+        });
+    });
+    open && !response.should_close()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -519,5 +816,109 @@ mod tests {
             r(&[("143", 4, 7)]),
             Err("[143] 교대 회차는 하루 운행 횟수보다 작아야 합니다.".to_owned())
         );
+    }
+
+    /// 원본 【6-50】 글자만 이어 붙인 것 (HTML 태그·줄바꿈 제거)
+    fn original_info() -> String {
+        let source = include_str!("../../../DJ_Bus_Drive_Recorder_v1_60.py");
+        let start = source
+            .find("def _show_program_info")
+            .expect("원본 【6-50】");
+        let end = start
+            + source[start..]
+                .find("inner = QWidget()")
+                .expect("원본 【6-50】");
+        let mut text = String::new();
+        for line in source[start..end].lines() {
+            if let (Some(a), Some(b)) = (line.find('"'), line.rfind('"'))
+                && a < b
+            {
+                text.push_str(&line[a + 1..b]);
+            }
+        }
+        let mut plain = String::new();
+        let mut in_tag = false;
+        for c in text.chars() {
+            match c {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                _ if !in_tag => plain.push(c),
+                _ => {}
+            }
+        }
+        normalize(&plain.replace("&nbsp;", " ").replace("&copy;", "©"))
+    }
+
+    fn normalize(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    fn plain(parts: &[Span]) -> String {
+        let text: String = parts
+            .iter()
+            .map(|p| match p {
+                Text(t) | Link(t, _) => *t,
+            })
+            .collect();
+        normalize(&text)
+    }
+
+    #[test]
+    fn dialogs_info_matches_original_except_known_changes() {
+        let original = original_info();
+        // 원본과 달라진 항목 (D015 LGPL 삭제, D032 인증키 보관, D044 절전, Rust 라이브러리·글꼴)
+        let changed = [
+            "PC가 절전 상태이면",
+            "OS 보관소",
+            "Rust로 만들었으며",
+            "Noto Sans KR",
+        ];
+        let mut kept = 0;
+        for (title, items) in &INFO {
+            assert!(original.contains(title), "{title}");
+            for item in *items {
+                let text = plain(item);
+                if changed.iter().any(|c| text.contains(c)) {
+                    continue;
+                }
+                assert!(original.contains(&text), "원본에 없음: {text}");
+                kept += 1;
+            }
+        }
+        // 이용 안내 5 + 오픈소스 1 + 출처 7
+        assert_eq!(kept, 13);
+        // 원본에 있던 Qt LGPL 단락과 Fernet 암호화 안내는 없다
+        let all: String = INFO
+            .iter()
+            .flat_map(|(_, items)| items.iter().map(|i| plain(i)))
+            .collect();
+        assert!(original.contains("GNU LGPL v3") && !all.contains("LGPL"));
+        assert!(original.contains("암호화되어 보관") && !all.contains("암호화"));
+        // 원본에서 링크였던 주소는 모두 링크로 남았다
+        for url in [
+            "https://www.data.go.kr/data/15000332/openapi.do",
+            "https://www.data.go.kr/data/15000314/openapi.do",
+            "https://www.data.go.kr/data/15000303/openapi.do",
+            "https://www.data.go.kr/data/15000193/openapi.do",
+            "https://ccl.cckorea.org/about/",
+        ] {
+            let linked = INFO
+                .iter()
+                .flat_map(|(_, i)| i.iter())
+                .any(|item| item.iter().any(|p| matches!(p, Link(_, u) if *u == url)));
+            assert!(linked, "{url}");
+        }
+        // 메뉴바 정보 줄은 원본 `_make_info_html`과 같은 글자
+        let source = include_str!("../../../DJ_Bus_Drive_Recorder_v1_60.py");
+        assert!(source.contains("● 만든이 : 박 국 환 ( "));
+        assert!(source.contains("● 데이터 출처 : 공공데이터포털 Open API ( "));
+    }
+
+    #[test]
+    fn dialogs_count_has_thousands_separator() {
+        assert_eq!(count(0), "0회");
+        assert_eq!(count(999), "999회");
+        assert_eq!(count(1000), "1,000회");
+        assert_eq!(count(1_234_567), "1,234,567회");
     }
 }
