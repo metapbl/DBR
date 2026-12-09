@@ -5,6 +5,7 @@ $ErrorActionPreference = 'SilentlyContinue'
 # Project-wide check commands. No file path is appended. Empty means do nothing.
 # Filled in the docs stage from PRD §6 "end-of-turn checks". Example: @('cargo clippy --workspace --all-targets -- -D warnings')
 $finish = @(
+    'cargo clippy --workspace --all-targets --config build.warnings="deny"'
 )
 $limit = 2   # most times the same failure blocks; past that the marker is removed so the next turn (even a question) is not blocked
 $data = [Console]::In.ReadToEnd() | ConvertFrom-Json

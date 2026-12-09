@@ -1,0 +1,15 @@
+//! 대진여객 버스 운행기록 수집 프로그램 (Rust판) 실행 파일. 화면은 계획 2에서 채운다.
+
+fn main() -> eframe::Result {
+    let title = format!(
+        "대진여객 버스 운행기록 수집 프로그램 v{}",
+        env!("CARGO_PKG_VERSION")
+    );
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_title(&title)
+            .with_inner_size([1350.0, 1000.0]),
+        ..Default::default()
+    };
+    eframe::run_ui_native(&title, options, |_ui, _frame| {})
+}

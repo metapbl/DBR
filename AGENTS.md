@@ -15,7 +15,7 @@
 - 전체 테스트: `cargo test --workspace` (작업마다, 기준 120초)
 - 빠른 확인: `cargo check -p dbr-core` · 테스트 하나: `cargo test -p dbr-core {이름 일부}`
 - 파일별 점검: 편집 뒤 `.metarche/hooks/check.ps1`이 실행 (`rustfmt --check --edition 2024`)
-- 끝 점검: `cargo clippy --workspace --all-targets --config 'build.warnings="deny"'` (뼈대 작업 뒤 finish.ps1에 등록)
+- 끝 점검: `cargo clippy --workspace --all-targets --config 'build.warnings="deny"'` (`.metarche/hooks/finish.ps1`이 답을 끝낼 때 실행)
 - 서식: `cargo fmt --all` (설정 파일은 바꾸지 않는다)
 - 의존성 취약점: `cargo audit`
 - 먼저 묻고 실행: `cargo update`, `cargo clean`, `cargo build --release`, `cargo install`, `git push`, 기록 엑셀 삭제·덮어쓰기 (D037)

@@ -19,8 +19,9 @@ Status: active | Started: 2026-12-09 | Source: PRD F2, F3, F6(API 부분), §1 �
 - [x] 2. 파이썬판 속도 기준 측정 — `tools/measure_python.md`(측정 방법), PRD §1 숫자 확정 (D009) (after: 1)
   - 확인: 기기: v1.61 exe를 5회 실행해 창 표시·노선목록 활성 시간(초시계 또는 화면 녹화 프레임), 기록 중 창 크기 바꾸기·메뉴 열기 때 멈춤 → 중앙값을 PRD §1에 기록(PRD 변경 절차)
   - 결과: 2026-12-09 통과 — 창 표시 중앙값 5038ms, 멈춤 2~4회·최대 270ms. 콜드 스타트·노선목록 준비는 미측정(Rust 측정 때 함께). D054
-- [ ] 3. Rust 뼈대: 작업 공간, `dbr-core`·`dbr`, 툴체인 1.100, lint, finish.ps1에 clippy 등록 — rustarche templates (D024, D027)
+- [x] 3. Rust 뼈대: 작업 공간, `dbr-core`·`dbr`, 툴체인 1.100, lint, finish.ps1에 clippy 등록 — rustarche templates (D024, D027)
   - 확인: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --config 'build.warnings="deny"'`, `cargo test --workspace` 모두 종료 코드 0. 틀린 코드를 심어 답을 끝내면 finish 훅이 오류를 돌려준다(시험 뒤 되돌림)
+  - 결과: 2026-12-09 통과 — fmt·clippy(44초, 첫 빌드)·test 종료 코드 0. 쓰지 않는 함수를 심자 finish 훅이 exit 2와 경고를 돌려줌, 되돌린 뒤 exit 0. eframe 0.38.0
 - [ ] 4. 분석 기준 파일 준비: `Data/Original data`의 `_완료` 3일치(평일·주말·교대 있는 날)를 fixtures로 복사하고, 대진여객운행분석기 v2.4로 `_분석완료`를 만들어 함께 둔다 — `tools/make_analysis_golden.py` (D004) (after: 3)
   - 확인: 스크립트를 두 번 돌려 결과 파일의 셀 값·수식·서식이 같다(v2.4 결과가 재현됨) | 커밋 전 사용자에게 고른 3일을 보여 줌(차량번호 포함, 공개 데이터, 보안 정책 §3)
 - [ ] 5. 영업일·파일 이름 규칙 — `dbr-core/src/day.rs > business_day, done_name, analysis_name, temp_name` (F3) (after: 3)

@@ -13,7 +13,7 @@
   - 기록 시각은 응답의 dataTm (【3-7】 format_datetm)
 - 노선 색: 간선 #0068B7, 지선 #53B332, 광역 #E60012, 순환 #F2B70A — 서울시 공식 값 아님 (출처: https://librewiki.net/wiki/틀:버스_노선색). 2025년 서울시 색 개편 추진 보도 있음, 확정되면 바꾼다 (D050)
 - 저상 아이콘 글꼴: Noto Sans KR Black, SIL OFL 1.1 (D051)
-- 크레이트 버전: 뼈대 작업 때 Cargo.lock 기준으로 채운다 (egui/eframe, keyring, keepawake, rust_xlsxwriter, calamine)
+- eframe/egui 0.38.0 (App 트레이트는 `fn ui(&mut self, ui, frame)`, 간단한 창은 `eframe::run_ui_native`). 나머지 크레이트는 추가할 때 적는다
 
 ## R§3 설계 근거
 <!-- 결정 본문은 docs/discovery/DECISIONS.md. 여기는 목록만. -->

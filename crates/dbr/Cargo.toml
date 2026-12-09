@@ -1,0 +1,12 @@
+[package]
+name = "dbr"
+version = "2.0.0-beta.1"
+license = "MIT"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+eframe = "0.38.0"
+
+[lints]
+workspace = true
