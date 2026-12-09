@@ -22,8 +22,9 @@ Status: active | Started: 2026-12-09 | Source: PRD F2, F3, F6(API 부분), §1 �
 - [x] 3. Rust 뼈대: 작업 공간, `dbr-core`·`dbr`, 툴체인 1.100, lint, finish.ps1에 clippy 등록 — rustarche templates (D024, D027)
   - 확인: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --config 'build.warnings="deny"'`, `cargo test --workspace` 모두 종료 코드 0. 틀린 코드를 심어 답을 끝내면 finish 훅이 오류를 돌려준다(시험 뒤 되돌림)
   - 결과: 2026-12-09 통과 — fmt·clippy(44초, 첫 빌드)·test 종료 코드 0. 쓰지 않는 함수를 심자 finish 훅이 exit 2와 경고를 돌려줌, 되돌린 뒤 exit 0. eframe 0.38.0
-- [ ] 4. 분석 기준 파일 준비: `Data/Original data`의 `_완료` 3일치(평일·주말·교대 있는 날)를 fixtures로 복사하고, 대진여객운행분석기 v2.4로 `_분석완료`를 만들어 함께 둔다 — `tools/make_analysis_golden.py` (D004) (after: 3)
+- [x] 4. 분석 기준 파일 준비: `Data/Original data`의 `_완료` 3일치(평일·주말·교대 있는 날)를 fixtures로 복사하고, 대진여객운행분석기 v2.4로 `_분석완료`를 만들어 함께 둔다 — `tools/make_analysis_golden.py` (D004) (after: 3)
   - 확인: 스크립트를 두 번 돌려 결과 파일의 셀 값·수식·서식이 같다(v2.4 결과가 재현됨) | 커밋 전 사용자에게 고른 3일을 보여 줌(차량번호 포함, 공개 데이터, 보안 정책 §3)
+  - 결과: 2026-12-09 통과 — 12/2(수)·12/5(토)·12/6(일) 사용자 확인. v2.4 분석 함수를 화면 없이 불러 두 번 만들어 셀·서식·열 폭·조건부 서식이 같음. 경로 `fixtures/analysis/`. v2.4 규칙(TRIP_RULES·GYODAE_LIMITS)은 ini 기본값 6개 노선에서 계산한 값(운행×2, 교대×2+1)과 같음
 - [ ] 5. 영업일·파일 이름 규칙 — `dbr-core/src/day.rs > business_day, done_name, analysis_name, temp_name` (F3) (after: 3)
   - 확인: 실패하는 테스트 먼저 → `cargo test -p dbr-core day` 통과: 02:59→전날·03:00→그날, `_완료`가 있으면 `_완료_1`·`_완료_2`, 임시 이름 `~분석중_`
 - [ ] 6. `_완료` 읽기와 분석 값 계산(운행/휴식 시간, 교대, 불법 판정) — `dbr-core/src/analyze.rs`, `xlsx.rs > read_done` (F3, D004) (after: 4, 5)
