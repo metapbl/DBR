@@ -84,6 +84,8 @@
 | T3 | 파이썬 도구에서 클립보드를 읽으면 0xC0000005로 종료 | 이 PC에서 tkinter 클립보드가 죽음 | PySide6 `QGuiApplication.clipboard()`로 읽고 읽은 뒤 비운다 (`tools/capture_api.py > key_from_clipboard`) | 작업 8 |
 | T4 | 인증키가 터미널 화면에 그대로 남음 | `input()` 자리에 키를 붙여 넣음 | 키는 클립보드로 받고 프롬프트는 `getpass`(입력 안 보임). 남았으면 `cls`, 재발급 검토 | 작업 8 |
 | T5 | `cargo remove` 뒤 루트 Cargo.toml의 빈 `[workspace.dependencies]`가 사라짐 | cargo가 빈 표를 지움 | 의존성 바꾼 뒤 `git diff Cargo.toml` 확인, 사라졌으면 되돌린다 | 작업 11 |
+| T6 | 파이썬 스크립트로 Rust·문서를 고치자 `\r`·`\t`·`\u{…}`가 줄바꿈·탭·오류로 바뀜 | heredoc 속 파이썬 문자열이 백슬래시를 해석 | 백슬래시가 든 글은 Edit 도구로 고치거나 `chr(92)`로 만들고, 고친 뒤 `grep -P '\t'`로 확인 | 계획 2 작업 12·지도 탭 |
+| T7 | `measure_window.py` 출력을 파이프로 `tail`에 넘기면 끝나지 않음 | 띄운 dbr.exe가 파이썬의 출력 파이프를 물려받아 파이프가 안 닫힘 | 출력은 파일로 받고(`> 파일`) 읽는다 (`tools/measure_python.md` Rust판 절) | 계획 2 작업 12 |
 
 ## R§5 환경과 도구
 - Windows 11, pwsh 7, rustup·cargo·rustfmt 설치됨. Rust 1.100 (rust-toolchain.toml로 고정, 뼈대 작업)
