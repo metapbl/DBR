@@ -1,17 +1,16 @@
 # PROGRESS — DBR
 
 ## 상태
-- 단계: 8 구현 · 계획: `docs/plans/2026-12-09-core-engine.md` 작업 8/12
+- 단계: 8 구현 · 계획: `docs/plans/2026-12-09-core-engine.md` 작업 9/12
 - 갱신: 2026-12-09
 
 ## 다음 단계
-1. 작업 8 기기 단계 — 메인 인증키를 클립보드에 복사한 뒤 `tools/capture_api.py --hours 2 --interval 60` 실행 → `tools/replay_python_judge.py`로 기대 기록 → 키 없음 확인 후 작업 8 커밋. 그다음 작업 9(판정, 기록 파일 필요). 작업 10(실시간 저장) 완료
+1. 작업 9 판정 — `dbr-core/src/judge.rs`, 기준은 `fixtures/judge/capture_20261209_141955.*`(153행). 작업 8·10·11 완료
 
 ## 열린 문제
 - 없음
 
 ## 사람 확인 대기
-- 작업 8: 운행 시간대에 메인 인증키를 클립보드에 복사하고(보조 키는 실행 중 물으면 복사 후 Enter) `.venv\Scripts\python.exe tools\capture_api.py --hours 2 --interval 60` 실행 (API별 약 730회)
 - (선택) 재부팅 뒤 파이썬판 첫 실행 시간 1회 측정
 <!-- head:end — 위 40줄 이내만 주입된다. 이 줄 위만 고친다. -->
 
@@ -22,3 +21,4 @@
 - 2026-12-09 작업 3 Rust 뼈대, 끝 점검 clippy 등록
 - 2026-12-09 작업 4 분석 기준 파일 3일치(v2.4)
 - 2026-12-09 작업 5 영업일·파일 이름 규칙 (dbr-core day)
+- 2026-12-09 작업 8 판정 기준 데이터: 6개 노선 2시간 기록, 파이썬 재생 153행

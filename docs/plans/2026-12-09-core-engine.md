@@ -34,9 +34,10 @@ Status: active | Started: 2026-12-09 | Source: PRD F2, F3, F6(API 부분), §1 �
 - [x] 7. `_분석완료` 서식: 열 폭(B=18, G=13), 숫자 형식 `@" (n회)"`, 조건부 서식, 시트 순서 — `xlsx.rs > write_analysis` (D004) (after: 6)
   - 확인: `cargo test -p dbr-core analyze_format` — 서식·열 폭·조건부 서식까지 v2.4 결과와 같다. 분석 도중 실패하면 임시 파일이 지워지고 `_분석완료`가 없다
   - 결과: 2026-12-09 통과 — `analyze_format` 3개 통과: 3일치 칸 값·수식·칸 서식(calamine)·열 폭·조건부 서식이 v2.4와 같음, 실패 시 남은 임시 파일 지워지고 `_완료` 그대로, 기존 `_분석완료`는 덮어쓰지 않음(D056). 교대 테두리·조건부 서식 수식·원본 열 폭을 일부러 틀리면 실패함을 확인. openpyxl 비교로 남은 차이는 머리글 글꼴 이름·크기뿐(D055). rust_xlsxwriter 0.105.0 추가, zip·quick-xml은 calamine과 같은 판을 직접 의존성으로(사용자 확인). 실패 시험은 임시 파일을 미리 두고 데이터 오류로 실패시키는 방식(쓰기 도중 실패는 흉내 못 냄). 출처 시트는 작업 10(F9)
-- [ ] 8. 판정 기준 데이터: API 응답 기록 스크립트와 파이썬 판정 재생 하네스 — `tools/capture_api.py`(키는 환경 변수, 저장 안 함), `tools/replay_python_judge.py` (F2, D043) (after: 3)
+- [x] 8. 판정 기준 데이터: API 응답 기록 스크립트와 파이썬 판정 재생 하네스 — `tools/capture_api.py`(키는 환경 변수, 저장 안 함), `tools/replay_python_judge.py` (F2, D043) (after: 3)
   - 확인: 기기: 사용자가 자기 키로 기록 스크립트를 운행 시간대 2시간 이상 실행 → XML 응답 묶음이 fixtures에 생기고 파일에 키가 없다(`grep`으로 확인) | 재생 하네스를 두 번 돌려 기대 기록이 같다
   - 진행: 2026-12-09 도구 완료, 기기 단계 대기 — 두 스크립트 모두 원본 판정 메서드를 고치지 않고 빌려 쓰고 `requests.get`·시계만 바꾼다. 기록 파일 `fixtures/judge/capture_*.jsonl.gz`(갱신마다 호출·응답, 끝에 실시간 기록 행), 재생 결과 `*.expected.json`. 가짜 API 시나리오(2번째 정류소 출발·30분 중복·출발 없는 도착·dataTm 없음·타임아웃·깨진 XML)로 기록→재생 두 번 같음, 실시간 기록과 같음, 키 없음 확인. 응답을 고치면 재생이 실패함. 인증키는 getpass로 입력(명령 기록에 안 남음)
+  - 결과: 2026-12-09 통과 — 6개 노선(110A고려대·110B국민대·143·162·1020·1113), 메인·보조 키, 14:19~16:20 60초 간격으로 기록 → `fixtures/judge/capture_20261209_141955.jsonl.gz`(7.3MB, 풀면 50MB, 호출 2182회). 재생 두 번 → `capture_20261209_141955.expected.json` 153행, 두 번 같고 기록 때 실시간 기록과 같음. 파일에 serviceKey·키 모양 문자열 없음(요청 인자는 strSrch·busRouteId·startOrd·endOrd뿐)
 - [ ] 9. 판정 — `dbr-core/src/judge.rs > Judge::step` (출발 1~4번째 정류소, 30분 중복, 종점 도착, 운행 중 버스 등록, POS 정지, 상한 D030) (F2) (after: 8)
   - 확인: `cargo test -p dbr-core judge` — 재생 결과가 파이썬 기대 기록과 행 단위로 같다. dataTm 없음→현재 시각, 깨진 XML→그 노선만 건너뜀, 30분 지난 중복 방지 기록은 지워짐
 - [x] 10. 실시간 저장·완료 전환 — `dbr-core/src/record.rs > Recorder::save, rollover` (날짜별 시트+출처 시트, 엑셀이 열려 있으면 건너뛰고 다음에 재시도, 이름 바꾸기 실패, 완료 뒤 분석은 별도 스레드) (F3, F9 출처 시트, D047) (after: 5, 7)
