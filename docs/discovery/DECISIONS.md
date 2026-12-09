@@ -65,9 +65,10 @@
 | D058 | 2026-12-09 | build | 글꼴: OS UI 글꼴 파일을 실행 때 읽는다. 라틴은 Windows Segoe UI Variable(없거나 못 쓰면 Segoe UI)·macOS SF, 한글은 대체 글꼴로 Windows 맑은 고딕·macOS Apple SD 고딕 Neo(각 OS가 UI 한글에 쓰는 글꼴). 못 찾으면 경고 후 egui 기본 글꼴. | [AI]→[U] | - | 한글 글꼴 하나만 (라틴 글자 모양이 OS와 다름) / 글꼴 내장 (실행 파일 커짐, D018) | confirmed |
 | D059 | 2026-12-09 | build | 판정 건너뜀(`Event::Skipped`) 로그: `[경고] {노선} 응답 오류 → 이번 갱신 건너뜀`. 같은 노선이 연속이면 처음 한 번만, 정상으로 돌아오면 `{노선} 응답 정상` 한 줄. | [AI]→[U] | - | 갱신마다 찍기 (로그가 넘침) | confirmed |
 | D060 | 2026-12-09 | build | 로그 컬러 이모지 대체(D049): 💤→[정지], ⚠→[경고], ❌→[오류], 📅→[날짜], 📁→[파일], 📊→[분석]. ★은 단색이라 그대로. 나머지 문구는 원본 그대로. | [AI]→[U] | - | - | confirmed |
-| D061 | 2026-12-09 | build | ini [options]에 `theme`(system/light/dark)·`window`(x,y,w,h)를 더한다. 파이썬판 configparser는 읽은 뒤 쓰므로 이 키를 지우지 않는다(【6-17】). | [AI]→[U] | - | 별도 설정 파일 (D028 파일 위치 하나로) | confirmed |
+| D061 | 2026-12-09 | build | ini [options]에 `theme`(system/light/dark)·`window`(x,y,w,h)를 더한다(`window`는 D064로 바뀜). 파이썬판 configparser는 읽은 뒤 쓰므로 이 키를 지우지 않는다(【6-17】). | [AI]→[U] | - | 별도 설정 파일 (D028 파일 위치 하나로) | confirmed |
 | D062 | 2026-12-09 | build | 계획 2 의존성: keyring(D032), keepawake(D044), egui_extras+image(PNG). ini·폴더 열기는 표준 라이브러리로 직접. | [AI]→[U] | - | ini 크레이트 (키 몇 개, configparser 규칙만 필요) | confirmed |
 | D063 | 2026-12-09 | build | D060 대체표에 ⏰→`[예약]` 추가. ⏰(U+23F0)은 기본이 컬러 이모지라 F11 "컬러 이모지 없음"에 걸린다. ▶·■·⚙은 기본이 단색 글자라 그대로. | [AI] | - | ⏰ 그대로 (컬러로 보임) | confirmed |
+| D064 | 2026-12-09 | build | D061 수정: 창 위치·크기는 ini `window` 대신 eframe 저장 기능(`persistence`)으로 실행 파일 폴더 `DJ_Bus_Window.ron`에. eframe이 모니터 목록에 맞춰 복원(Windows는 가까운 모니터로, macOS는 화면 밖이면 버림)하므로 직접 판정하지 않는다. ini `theme`은 그대로. | [AI]→[U] | - | ini `window` + 직접 화면 판정 (macOS 모니터 목록을 직접 얻어야 함) | confirmed |
 
 ## 다시 열지 않기 규칙
 버린 안이 적힌 `confirmed` 결정은 새 사실이 없으면 다시 제안하지 않는다.

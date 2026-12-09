@@ -52,6 +52,7 @@ pub fn lines(update: &Update) -> Vec<String> {
                 file_name(done)
             ),
         }],
+        Update::ConfigFailed(e) => vec![format!("[경고] {e}")],
         Update::Woke { minutes } => vec![format!("PC 절전으로 {minutes}분 기록 공백")],
         Update::ScheduleReached { start, applied } => vec![
             match (start, applied) {
@@ -271,6 +272,7 @@ mod tests {
                 done: PathBuf::from("x_완료.xlsx"),
                 result: Err(analyze_error),
             },
+            Update::ConfigFailed(dbr_core::config::ConfigError::Syntax),
             Update::Woke { minutes: 40 },
             Update::ScheduleReached {
                 start: true,
@@ -348,9 +350,13 @@ mod tests {
             "{:?}",
             all[23]
         );
-        assert_eq!(all[24], ["PC 절전으로 40분 기록 공백"]);
         assert_eq!(
-            all[25..].concat(),
+            all[24],
+            ["[경고] 설정 파일 형식이 잘못되어 저장하지 않았습니다"]
+        );
+        assert_eq!(all[25], ["PC 절전으로 40분 기록 공백"]);
+        assert_eq!(
+            all[26..].concat(),
             [
                 "[예약] 예약 시각이 되었습니다. 기록을 시작합니다.",
                 "[예약] 예약 시각이 되었으나 이미 기록 중이므로 시작 예약을 해제합니다.",

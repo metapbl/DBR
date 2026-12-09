@@ -13,6 +13,7 @@ use chrono::{NaiveDateTime, TimeDelta};
 
 use crate::analyze::{AnalyzeError, RouteRules};
 use crate::api::Client;
+use crate::config::{Config, ConfigError};
 use crate::judge::{Event, Judge};
 use crate::record::{Recorder, SaveError, spawn_analysis};
 use crate::xlsx::Source;
@@ -46,6 +47,8 @@ pub enum Command {
     ScheduleStart(Option<NaiveDateTime>),
     /// 중지 예약 시각, `None`이면 취소 (원본 【6-46】【6-47】)
     ScheduleStop(Option<NaiveDateTime>),
+    /// ini 저장 (화면 스레드에서 파일을 쓰지 않으려고, D025). 경로, 설정
+    SaveConfig(PathBuf, Box<Config>),
     /// 마지막 저장, 분석이 끝나기를 기다린 뒤 끝낸다 (원본 【6-51】)
     Quit,
 }
@@ -89,6 +92,8 @@ pub enum Update {
     Woke {
         minutes: i64,
     },
+    /// ini를 저장하지 못했다 (원본은 조용히 넘어감, D047 경고)
+    ConfigFailed(ConfigError),
     /// 예약 시각이 되었다. `applied`: 시작(중지)했으면 true, 이미 기록 중(중지됨)이라 예약만 풀었으면 false
     ScheduleReached {
         start: bool,
@@ -210,6 +215,11 @@ impl Session {
             Command::SetRules(rules) => self.settings.rules = rules,
             Command::ScheduleStart(at) => self.start_at = at,
             Command::ScheduleStop(at) => self.stop_at = at,
+            Command::SaveConfig(path, config) => {
+                if let Err(e) = config.save(&path) {
+                    self.send(Update::ConfigFailed(e));
+                }
+            }
             Command::Quit => self.quit(),
         }
     }

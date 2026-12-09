@@ -52,8 +52,6 @@ pub struct Config {
     pub rules: Vec<(String, (usize, usize))>,
     /// `[options] theme` (D061)
     pub theme: Theme,
-    /// `[options] window` — 창 위치·크기 x,y,w,h (D061)
-    pub window: Option<[i32; 4]>,
 }
 
 impl Default for Config {
@@ -68,7 +66,6 @@ impl Default for Config {
                 .map(|&(n, r)| (n.to_owned(), r))
                 .collect(),
             theme: Theme::System,
-            window: None,
         }
     }
 }
@@ -123,13 +120,6 @@ impl Config {
             Some("dark") => Theme::Dark,
             _ => Theme::System,
         };
-        c.window = doc.get("options", "window").and_then(|v| {
-            let n: Vec<i32> = v
-                .split(',')
-                .map(|s| s.trim().parse().ok())
-                .collect::<Option<_>>()?;
-            n.try_into().ok()
-        });
         for item in doc.get("routes", "selected").unwrap_or("").split(',') {
             if let Some((rid, rnm)) = item.trim().split_once(':')
                 && !rid.is_empty()
@@ -177,9 +167,6 @@ impl Config {
             self.refresh_interval.to_string(),
         );
         doc.set("options", "theme", self.theme.ini().to_owned());
-        if let Some([x, y, w, h]) = self.window {
-            doc.set("options", "window", format!("{x},{y},{w},{h}"));
-        }
         let selected: Vec<String> = self
             .selected
             .iter()

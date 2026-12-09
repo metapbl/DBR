@@ -13,6 +13,12 @@
   - 기록 시각은 응답의 dataTm (【3-7】 format_datetm)
 - 노선 색: 간선 #0068B7, 지선 #53B332, 광역 #E60012, 순환 #F2B70A — 서울시 공식 값 아님 (출처: https://librewiki.net/wiki/틀:버스_노선색). 2025년 서울시 색 개편 추진 보도 있음, 확정되면 바꾼다 (D050)
 - 저상 아이콘 글꼴: Noto Sans KR Black, SIL OFL 1.1 (D051)
+- macOS 제약 (2026-12-09 검토, 사용자 Mac에서 아직 확인 안 함 — 계획 3에서 확인)
+  - 서명 없는 앱 첫 실행: macOS 15부터 "우클릭→열기"로 넘기지 못한다. 시스템 설정 → 개인정보 보호 및 보안 → "그래도 열기" (D029 안내 문구 영향)
+  - App Translocation: 내려받아 격리 속성이 붙은 서명 없는 앱은 임의의 읽기 전용 경로에서 실행된다 → .app 옆에 파일을 못 쓸 수 있다. /Applications로 옮기면 풀리지만 관리자 권한이 필요할 수 있다 (D028 파일 위치 영향, 결정 필요)
+  - 키체인: 서명이 없으면 새 판으로 바꿀 때마다 키체인 접근 허용 창이 뜰 수 있다 (D032, 안내만)
+  - 글꼴: SF(`SFNS.ttf`)는 가변 글꼴, 경로는 기억에 기댄 값 (D058, `app.rs` shortcut 주석)
+  - 문제없음: 창 위치 복원(eframe, D064), 절전 방지(keepawake), Cmd 단축키, `open -R`
 - eframe/egui 0.38.0 (App 트레이트는 `fn ui(&mut self, ui, frame)`, 간단한 창은 `eframe::run_ui_native`). chrono 0.4.45(clock, std). 나머지 크레이트는 추가할 때 적는다
 
 ## R§3 설계 근거

@@ -42,19 +42,9 @@ fn config_load_matches_python() {
 #[test]
 fn config_load_new_keys() {
     let load = |name: &str| Config::load(&Path::new(CASES).join(format!("{name}.ini")));
-    assert_eq!(
-        (load("values").theme, load("values").window),
-        (Theme::Dark, Some([10, 20, 1350, 1000]))
-    );
-    // window 값이 셋뿐이면 없음
-    assert_eq!(
-        (load("syntax").theme, load("syntax").window),
-        (Theme::Light, None)
-    );
-    assert_eq!(
-        (load("example").theme, load("example").window),
-        (Theme::System, None)
-    );
+    assert_eq!(load("values").theme, Theme::Dark);
+    assert_eq!(load("syntax").theme, Theme::Light);
+    assert_eq!(load("example").theme, Theme::System);
 }
 
 #[test]
@@ -112,7 +102,6 @@ fn config_save_new_file_round_trip() {
         selected: vec![("100100001".into(), "110A고려대".into())],
         rules: vec![("143".into(), (4, 2))],
         theme: Theme::Dark,
-        window: Some([-1900, 30, 1350, 1000]),
     };
     c.save(&path).unwrap();
     assert_eq!(Config::load(&path), c);

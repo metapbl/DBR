@@ -8,7 +8,7 @@ rust-version.workspace = true
 [dependencies]
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 dbr-core = { version = "2.0.0-beta.1", path = "../dbr-core" }
-eframe = "0.38.0"
+eframe = { version = "0.38.0", features = ["persistence"] }
 
 [lints]
 workspace = true
