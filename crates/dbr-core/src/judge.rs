@@ -130,7 +130,7 @@ impl Judge {
         }
     }
 
-    /// 노선 검색으로 찾은 대진여객 노선 (ID, 이름), 노선 번호 순 ([노선목록] 메뉴).
+    /// 노선 검색으로 찾은 대진여객 노선 (ID, 이름), 노선 번호 순 ([노선 선택] 메뉴).
     #[must_use]
     pub fn route_list(&self) -> &[(String, String)] {
         &self.route_list
@@ -204,7 +204,7 @@ impl Judge {
         std::mem::take(&mut self.events)
     }
 
-    /// [노선목록]에서 체크한 노선 하나를 준비해 노선 목록 순서 자리에 넣는다 (원본 【6-20-3】, 【6-20-1】).
+    /// [노선 선택]에서 체크한 노선 하나를 준비해 노선 목록 순서 자리에 넣는다 (원본 【6-20-3】, 【6-20-1】).
     pub fn add_route(&mut self, api: &mut Client, id: &str, name: &str) -> Vec<Event> {
         let route = self.load_route(api, name, id);
         // 목록에 없는 노선은 맨 뒤 (원본 `len(order)`)

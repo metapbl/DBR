@@ -35,7 +35,7 @@ use crate::theme::{self, System};
 pub const MIN_TEXT: f32 = 12.0;
 
 /// 메뉴 항목 (F11 메뉴 재편, D049). 기록 중이면 [기록]의 앞 두 항목은 "기록 중지"·"예약 기록 중지".
-/// [노선]·[노선도]는 노선 목록으로 채운다.
+/// [노선 선택]과 지도 위 노선 탭은 노선 목록으로 채운다.
 pub const MENU_RECORD: [&str; 3] = ["기록 시작", "예약 기록 시작", "프로그램 종료"];
 pub const MENU_SETTINGS: [&str; 6] = [
     "인증키 입력",
@@ -51,7 +51,9 @@ pub const MENU_THEME: [(&str, Theme); 3] = [
     ("다크모드", Theme::Dark),
 ];
 pub const MENU_HELP: [&str; 3] = ["단축키", "API 현황 보기", "프로그램 정보 보기"];
-pub const MENUS: [&str; 5] = ["기록", "설정", "노선", "노선도", "도움말"];
+pub const MENUS: [&str; 4] = ["기록", "설정", "노선 선택", "도움말"];
+/// 지도 위 노선 탭의 종류 색 점 지름 (점)
+const TAB_DOT: f32 = 10.0;
 
 const RECORD_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::R);
 const FOLDER_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
@@ -77,13 +79,13 @@ pub struct App {
     worker: Option<JoinHandle<()>>,
     log: Log,
     log_open: bool,
-    /// [노선목록] (ID, 이름), 노선 번호 순
+    /// [노선 선택] (ID, 이름), 노선 번호 순
     route_list: Vec<(String, String)>,
     /// 노선 준비가 끝났다 (원본 `routes_ready`)
     ready: bool,
     /// 기록 중인 실시간 파일 (기록 중이 아니면 `None`)
     live: Option<PathBuf>,
-    /// [노선도]에서 고른 노선 이름
+    /// 지도 위 노선 탭에서 고른 노선 이름
     map_route: Option<String>,
     /// 노선 이름 → 지도 자료 (원본 `route_map_panels`)
     maps: HashMap<String, RouteMap>,
@@ -378,7 +380,7 @@ impl App {
             match update {
                 Update::RoutesReady { list, selected } => self.routes_ready(list, selected),
                 Update::Judge(Event::RouteLoaded(r)) => {
-                    // [노선] 체크로 하나 더한 노선 (노선 준비 중의 노선 정보는 RoutesReady가 끝을 알린다)
+                    // [노선 선택] 체크로 하나 더한 노선 (노선 준비 중의 노선 정보는 RoutesReady가 끝을 알린다)
                     if !self.ready && self.config.selected.iter().any(|(id, _)| *id == r.id) {
                         self.ready = true;
                         self.map_route = Some(r.name.clone());
@@ -427,7 +429,7 @@ impl App {
                 }
                 Update::NoRoutes => {
                     self.notice =
-                        Some("선택된 노선이 없습니다. [노선목록]에서 노선을 체크하세요.".into());
+                        Some("선택된 노선이 없습니다. [노선 선택]에서 노선을 체크하세요.".into());
                 }
                 Update::StartFailed(e) => self.notice = Some(format!("엑셀 파일 생성 실패: {e}")),
                 Update::ScheduleReached { start, applied } => {
@@ -806,7 +808,7 @@ impl App {
         });
     }
 
-    /// [노선] 체크 (원본 【6-20-3】)
+    /// [노선 선택] 체크 (원본 【6-20-3】)
     fn check_route(&mut self, id: &str, name: &str, checked: bool) {
         let mut chosen: Vec<&str> = self
             .config
@@ -850,17 +852,6 @@ impl App {
                 ui.menu_button(MENUS[2], |ui| self.route_menu(ui));
             });
             ui.menu_button(MENUS[3], |ui| {
-                for (_, name) in &self.config.selected {
-                    if ui
-                        .radio(self.map_route.as_ref() == Some(name), name.as_str())
-                        .clicked()
-                    {
-                        self.map_route = Some(name.clone());
-                        self.pinned = None;
-                    }
-                }
-            });
-            ui.menu_button(MENUS[4], |ui| {
                 if ui.button(MENU_HELP[0]).clicked() {
                     self.help = Some(Help::Shortcuts);
                 }
@@ -875,6 +866,31 @@ impl App {
             // 원본 메뉴바 오른쪽 정보 줄
             ui.with_layout(Layout::right_to_left(Align::Center), dialogs::corner);
         });
+    }
+
+    /// 체크한 노선 탭: 누르면 그 노선 지도 (원본 [노선도 선택] 메뉴 대신, D067)
+    fn map_tabs(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for (_, name) in &self.config.selected {
+                let on = self.map_route.as_ref() == Some(name);
+                // 점 자리를 비워 두고 아래에서 종류 색 원을 그린다
+                let gap = RichText::new("\u{2003}").size(TAB_DOT);
+                let tab = ui.add(egui::Button::selectable(on, (gap, name.as_str())));
+                if let Some(m) = self.maps.get(name) {
+                    let pad = ui.spacing().button_padding.x;
+                    let at = tab.rect.left_center() + egui::vec2(pad + TAB_DOT / 2.0, 0.0);
+                    // 테두리: 노선 색의 대비가 3:1에 못 미쳐도 점이 배경과 갈리게 (D050)
+                    let ring = Stroke::new(1.0, ui.visuals().text_color());
+                    ui.painter()
+                        .circle(at, TAB_DOT / 2.0, map::route_color(&m.route.rtype), ring);
+                }
+                if tab.clicked() && !on {
+                    self.map_route = Some(name.clone());
+                    self.pinned = None;
+                }
+            }
+        });
+        ui.separator();
     }
 
     fn record_menu(&mut self, ui: &mut Ui) {
@@ -930,7 +946,7 @@ impl App {
                 .map(|(_, n)| n.clone())
                 .collect();
             if names.is_empty() {
-                self.notice = Some("[노선목록]에서 노선을 먼저 체크해주세요.".into());
+                self.notice = Some("[노선 선택]에서 노선을 먼저 체크해주세요.".into());
             } else {
                 self.rules_dialog = Some(RulesDialog::new(&names, &self.config.rules));
             }
@@ -1122,6 +1138,7 @@ impl eframe::App for App {
                 .request_repaint_after(Duration::from_secs(1).saturating_sub(self.tick.elapsed()));
         }
         CentralPanel::default().show(ui, |ui| {
+            self.map_tabs(ui);
             let Some(name) = &self.map_route else {
                 return;
             };
@@ -1325,6 +1342,9 @@ fn bold_candidates() -> (Candidates, Candidates) {
 mod tests {
     use super::*;
 
+    /// 메뉴가 아니라 지도 위 탭으로 옮긴 것
+    const MAP_TABS: &str = "지도 위 노선 탭";
+
     /// v1.60 메뉴 항목 → 새 메뉴 (F11 "v1.60에서 쓸 수 있던 것은 새 메뉴에서 찾을 수 있다")
     const OLD_TO_NEW: [(&str, &str, &str); 14] = [
         ("[메뉴] 인증키 입력", "설정", "인증키 입력"),
@@ -1342,9 +1362,9 @@ mod tests {
             "설정",
             "실행 시 자동 기록 시작",
         ),
-        ("[노선목록]", "노선", ""),
+        ("[노선목록]", "노선 선택", ""),
         ("[운행 횟수 · 교대 설정]", "설정", "운행 횟수 · 교대 설정"),
-        ("[노선도 선택]", "노선도", ""),
+        ("[노선도 선택]", MAP_TABS, ""),
         ("[테마] 라이트모드", "설정", "라이트모드"),
         ("[테마] 다크모드", "설정", "다크모드"),
         ("[API 현황] API 현황 보기", "도움말", "API 현황 보기"),
@@ -1359,7 +1379,10 @@ mod tests {
     fn app_menus_cover_v1_60() {
         let themes: Vec<&str> = MENU_THEME.iter().map(|(l, _)| *l).collect();
         for (old, menu, item) in OLD_TO_NEW {
-            assert!(MENUS.contains(&menu), "{old}: [{menu}] 없음");
+            assert!(
+                MENUS.contains(&menu) || menu == MAP_TABS,
+                "{old}: [{menu}] 없음"
+            );
             let items: Vec<&str> = match menu {
                 "기록" => MENU_RECORD.to_vec(),
                 "설정" => [&MENU_SETTINGS[..], &themes].concat(),

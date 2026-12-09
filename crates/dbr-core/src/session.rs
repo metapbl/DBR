@@ -33,12 +33,12 @@ pub enum Command {
         main: String,
         back: String,
     },
-    /// [노선목록]에서 체크 (원본 【6-20-3】)
+    /// [노선 선택]에서 체크 (원본 【6-20-3】)
     AddRoute {
         id: String,
         name: String,
     },
-    /// [노선목록]에서 체크 해제
+    /// [노선 선택]에서 체크 해제
     RemoveRoute(String),
     /// 기록 시작. 시작 예약은 취소된다 (확인은 화면이 먼저 받는다)
     Start,
@@ -65,7 +65,7 @@ pub enum Command {
 pub enum Update {
     /// 판정이 알린 일
     Judge(Event),
-    /// 노선 준비 끝 (원본 【6-20】 "노선 초기화 완료"): [노선목록]과 그중 기록할 노선, 모두 (ID, 이름) 노선 번호 순.
+    /// 노선 준비 끝 (원본 【6-20】 "노선 초기화 완료"): [노선 선택] 목록과 그중 기록할 노선, 모두 (ID, 이름) 노선 번호 순.
     /// 선택에서 목록에 없는 노선은 빠졌다 (원본은 이것을 ini에 저장)
     RoutesReady {
         list: Vec<(String, String)>,

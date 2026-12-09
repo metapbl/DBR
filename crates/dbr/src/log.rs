@@ -22,7 +22,7 @@ pub fn lines(update: &Update) -> Vec<String> {
         Update::Judge(e) => event_line(e).into_iter().collect(),
         Update::RoutesReady { selected, .. } => {
             let none = if selected.is_empty() {
-                " — [노선목록]에서 노선을 체크하세요."
+                " — [노선 선택]에서 노선을 체크하세요."
             } else {
                 ""
             };
@@ -312,7 +312,7 @@ mod tests {
             &["[경고] 조회되지 않는 선택 노선 제외: 9999"],
             &["[경고] [143] 정류소 목록 API 실패 → 출발·도착 판정 비활성"],
             &["[경고] 143 응답 오류 → 이번 갱신 건너뜀"],
-            &["노선 초기화 완료: 0개 노선 선택됨 — [노선목록]에서 노선을 체크하세요."],
+            &["노선 초기화 완료: 0개 노선 선택됨 — [노선 선택]에서 노선을 체크하세요."],
         ];
         for (i, w) in want.iter().enumerate() {
             assert_eq!(all[i], *w, "{i}번째");
