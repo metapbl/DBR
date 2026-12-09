@@ -2905,8 +2905,10 @@ class DJBusRecorder(QMainWindow):
 #        - 운행 시간대(첫차±5분~막차+30분) 내면 감시 계속,
 #          그 외이면 pos_suspend_until 설정으로 API 호출 중지
 #      버스 있으면:
+#        - 운행 중인(lastStTm>0) 버스는 출발 기록 여부와 상관없이 departed_vehicles에 등록
+#          → 출발 기록이 없어도 종점에 도착하면 운행종료가 기록된다(의도된 동작)
 #        - lastStnId가 첫·두·세·네 번째 정류소 → 출발 기록 (_record)
-#          (30분=1800초 내 중복 방지, departed_vehicles에 등록)
+#          (30분=1800초 내 중복 방지)
 #        - URL_SLST로 구간 속도 수집 → _sect_speeds 갱신
 #        - sig_update_map으로 지도 버스 위치 갱신
 #      [도착 판정]
