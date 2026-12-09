@@ -74,7 +74,26 @@
 |---|---|---|---|---|
 | T1 | 파이썬 파일 줄끝이 섞여 diff가 전체 줄로 잡힘 | CRLF 파일을 `sed -i`나 기본 텍스트 쓰기로 고침 | Edit 도구나 `newline=""`, `file`로 CRLF 확인 | 파이썬판 작업 |
 | T2 | 파이썬판이 가끔 접근 위반으로 종료 | GC가 다른 스레드에서 Qt 객체를 해제 | 파이썬판은 gc 끄고 주기적 수집. Rust판은 해당 없음, 화면 객체는 화면 스레드만 만진다 | Q029 |
+| T3 | 파이썬 도구에서 클립보드를 읽으면 0xC0000005로 종료 | 이 PC에서 tkinter 클립보드가 죽음 | PySide6 `QGuiApplication.clipboard()`로 읽고 읽은 뒤 비운다 (`tools/capture_api.py > key_from_clipboard`) | 작업 8 |
+| T4 | 인증키가 터미널 화면에 그대로 남음 | `input()` 자리에 키를 붙여 넣음 | 키는 클립보드로 받고 프롬프트는 `getpass`(입력 안 보임). 남았으면 `cls`, 재발급 검토 | 작업 8 |
+| T5 | `cargo remove` 뒤 루트 Cargo.toml의 빈 `[workspace.dependencies]`가 사라짐 | cargo가 빈 표를 지움 | 의존성 바꾼 뒤 `git diff Cargo.toml` 확인, 사라졌으면 되돌린다 | 작업 11 |
 
 ## R§5 환경과 도구
 - Windows 11, pwsh 7, rustup·cargo·rustfmt 설치됨. Rust 1.100 (rust-toolchain.toml로 고정, 뼈대 작업)
 - macOS 빌드·확인은 사용자 Mac에서 (D008)
+
+## R§6 계획 2 인계 (화면이 코어를 쓰는 법, 2026-12-09 계획 1 끝)
+- 작업 스레드 하나가 `api::Client`(키 두 개, `BASE_URL`, `TIMEOUT`)·`judge::Judge`·`record::Recorder`를 가진다. 화면과는 채널로만 주고받는다 (R§1)
+- 시작: `Judge::new(now)` → `init_routes(&mut client, 선택 노선 (ID, 이름))`. 노선 목록 메뉴는 `route_list()`, 판정 노선은 `routes()`. 인증키 저장 뒤에도 다시 부른다 (원본 【6-19】)
+- 갱신마다: `judge.step(&mut client, now)` → `Event::Record`마다 `recorder.push(record)` → 기록이 늘었으면 `recorder.rollover(now)` 뒤 `recorder.save(now)` (원본 【6-33】). `rollover`가 `Some(완료 경로)`면 `spawn_analysis(경로, 규칙, 출처)`. 기록 중지·창 닫기 때는 `save`만, 분석 핸들은 `join` (원본은 데몬 아닌 스레드)
+- 날짜 바뀜은 `step`이 처리한다(`client.new_day()` 포함). API 호출 현황 창은 `client.stats_today`·`stats_yesterday` (`Endpoint::ALL` 순서, 이름은 `Endpoint::name`)
+- 코어는 로그 문구를 만들지 않는다. 화면이 원본 문구로 바꾼다:
+  - `Record{record, status}` → `★ {노선} {차량} → {status}` (【6-35】), 기록 표에도 추가
+  - `Suspended{route, first}` → `💤 {route} 운행 종료 → 첫차 {first} 5분 전까지 POS 정지`
+  - `LimitWarning` → `⚠ 모든 인증키의 호출 한도가 초과되었습니다.` / `NewDay` → `📅 날짜가 바뀌었습니다. 통계를 초기화합니다.`
+  - `RouteListFailed` → `⚠ 노선목록 조회 실패 → 저장된 선택 노선만 표시합니다.` / `RoutesGone(names)` → `⚠ 조회되지 않는 선택 노선 제외: {이름들}` / `NoStations{route}` → `⚠ [{route}] 정류소 목록 API 실패 → 출발·도착 판정 비활성`
+  - `Skipped{route}` → 원본에 없는 경고(PRD F2). 문구는 계획 2에서 정한다. 갱신마다 나올 수 있어 같은 노선 반복을 어떻게 보일지도 정한다
+  - 저장: `SaveError`의 Display는 원본 문구에서 앞 기호만 뺀 것 — 화면이 `Locked`에 `⚠ `, `Write`에 `❌ `를 붙인다(`⚠ 엑셀 파일이 열려 있어 저장을 건너뜁니다.`, `❌ 저장 오류: …`). 전환 성공 `📁 완료 전환: {파일}`·`📁 실시간 기록파일 변경: {파일}`, 실패 `⚠ 완료 전환 실패(파일 사용 중) …`(Rust는 다음 저장 때 다시 시도, D047). 분석 `📊 분석 완료: {파일} (불법 {n}회)`·`⚠ 분석 실패({파일}): … → 완료 파일은 그대로 남습니다.`
+- 코어에 아직 없는 것(계획 2에서 판정이 넘겨주게 늘린다): 노선 목록 확인 로그(`대진여객 노선 N개 확인: …`)·노선별 첫·종점·첫막차 로그(【6-19-1】), 지도용 정류소 목록·구간 속도(SLST, `step`이 부르고 버림)·버스 위치(POS1 항목들), 노선 종류·길이
+- 인증키 검증(【6-18】, 한도 초과는 유효)은 `Client::fetch`의 `Reply`로 판단할 수 있지만, 미등록 키와 다른 실패를 구분하지 않는다(`Failed`). F6 "등록되지 않은 인증키" 표시는 계획 2에서 구분을 더해야 한다
+- 기준 데이터: `tests/fixtures/judge/capture_20261209_141955.*`(6개 노선 2시간, 재생 153행). 다시 모으려면 `tools/capture_api.py`(키는 클립보드, T3·T4) → `tools/replay_python_judge.py`
