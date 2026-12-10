@@ -1,5 +1,8 @@
 //! 대진여객 버스 운행기록 수집 프로그램 (Rust판) 실행 파일.
 
+// release는 Windows 창 프로그램: 콘솔 창을 같이 띄우지 않는다. debug는 오류 메시지를 보려고 콘솔을 둔다
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod dialogs;
 mod images;
