@@ -644,6 +644,7 @@ fn paint_route(ui: &Ui, map: &RouteMap, layout: &Grid, at: &[Pos2], origin: Vec2
     let n = stations.len();
     let rows = n.div_ceil(layout.per_row);
     let color = route_color(&map.route.rtype);
+    let ink = route_ink(color, visuals.panel_fill);
     let ppp = ui.ctx().pixels_per_point();
     for line in lines(at, layout, &map.speeds, color, visuals.dark_mode) {
         painter.rect_filled(line.rect(origin, ppp), 0.0, line.color);
@@ -656,7 +657,7 @@ fn paint_route(ui: &Ui, map: &RouteMap, layout: &Grid, at: &[Pos2], origin: Vec2
         );
         // 선(속도 색이 칠해지는 바깥쪽) 밖에 그린다: 선 위에 그리면 같은 색이라 묻힌다.
         // 화살표 중심을 선 중심에서 양쪽 같은 거리에 둔다 (D073)
-        let arrow = painter.layout_no_wrap("↓".to_owned(), bold(pt(11.0)), color);
+        let arrow = painter.layout_no_wrap("↓".to_owned(), bold(pt(11.0)), ink);
         let off = ROUTE_W / 2.0 + ARROW_GAP + arrow.size().x / 2.0;
         let x = if row.is_multiple_of(2) {
             PAD_X + f(layout.per_row - 1) * layout.cell_w + off
@@ -664,7 +665,7 @@ fn paint_route(ui: &Ui, map: &RouteMap, layout: &Grid, at: &[Pos2], origin: Vec2
             PAD_X - off
         };
         let center = pos2(x, f32::midpoint(y, next)) + origin;
-        painter.galley(center - arrow.size() / 2.0, arrow, color);
+        painter.galley(center - arrow.size() / 2.0, arrow, ink);
     }
     for (i, (stop, spot)) in stations.iter().zip(at).enumerate() {
         let p = *spot + origin;
@@ -678,10 +679,16 @@ fn paint_route(ui: &Ui, map: &RouteMap, layout: &Grid, at: &[Pos2], origin: Vec2
             None
         };
         let (label, label_color, font, r) = if let Some(word) = special {
-            // 원본: 흰 원에 노선 색 굵은 글자 (D050 노선 색)
+            // 원본: 흰 원에 노선 색 굵은 글자 (D050 노선 색, 글자는 흰 원에서 4.5:1)
             let r = layout.circle_special();
             painter.circle(p, r, Color32::WHITE, Stroke::new(2.0, color));
-            (word.to_owned(), color, bold(pt(layout.number() + 1.0)), r)
+            let label_ink = route_ink(color, Color32::WHITE);
+            (
+                word.to_owned(),
+                label_ink,
+                bold(pt(layout.number() + 1.0)),
+                r,
+            )
         } else {
             // 회차 전후 같은 노선 색 (D073)
             let r = layout.circle();
@@ -697,7 +704,7 @@ fn paint_route(ui: &Ui, map: &RouteMap, layout: &Grid, at: &[Pos2], origin: Vec2
             ((i + 1).to_string(), text_color, font, r)
         };
         let (name_color, name_font) = if special.is_some() {
-            (label_color, bold(pt(layout.name + 1.0)))
+            (ink, bold(pt(layout.name + 1.0)))
         } else {
             (weak, FontId::proportional(pt(layout.name)))
         };
@@ -900,6 +907,21 @@ pub fn header(ui: &mut Ui, map: &RouteMap) {
 
 fn rgb(c: Color32) -> theme::Rgb {
     theme::Rgb::new(c.r(), c.g(), c.b())
+}
+
+/// 노선 색 글자: `bg` 위에서 4.5:1이 될 때까지 노선 색을 검정(밝은 바탕)이나 흰색(어두운 바탕) 쪽으로 옮긴다.
+/// 선·원은 노선 색 그대로 두고 글자만 바꾼다
+fn route_ink(color: Color32, bg: Color32) -> Color32 {
+    let contrast = |c: Color32| theme::ratio(rgb(c), rgb(bg));
+    let toward = if contrast(Color32::BLACK) >= contrast(Color32::WHITE) {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    };
+    (0..=20)
+        .map(|k| color.lerp_to_gamma(toward, f(k) / 20.0))
+        .find(|c| contrast(*c) >= 4.5)
+        .unwrap_or(toward)
 }
 
 /// 노선 종류 배지: 노선 색 알약에 흰 굵은 글자. 흰 글자가 4.5:1이 되도록 바탕만 어둡게 한다
@@ -1172,6 +1194,28 @@ mod tests {
             assert!(ratio >= 4.5, "{ratio}");
             assert!(theme::ratio(name, c.text) >= 1.5, "{name:?}");
         }
+    }
+
+    #[test]
+    fn map_route_text_reads_on_every_background() {
+        // 출발·회차·종점 글자와 ↓: 지도 바탕(라이트·다크)과 흰 원 위에서 모두 4.5:1 이상
+        use crate::theme::{self, System};
+        let backgrounds = [System::LIGHT, System::DARK]
+            .iter()
+            .map(|s| theme::derive(s, false).surface)
+            .map(|c| Color32::from_rgb(c.r, c.g, c.b))
+            .chain([Color32::WHITE]);
+        for bg in backgrounds {
+            for rtype in ["0", "1", "2", "3", "4", "5", "6", "7", "9"] {
+                let ink = route_ink(route_color(rtype), bg);
+                let ratio = theme::ratio(rgb(ink), rgb(bg));
+                assert!(ratio >= 4.5, "{rtype} on {bg:?}: {ratio}");
+            }
+        }
+        // 이미 읽히는 색은 그대로 (라이트 바탕의 간선 파랑)
+        let light = theme::derive(&System::LIGHT, false).surface;
+        let light = Color32::from_rgb(light.r, light.g, light.b);
+        assert_eq!(route_ink(route_color("3"), light), route_color("3"));
     }
 
     #[test]
