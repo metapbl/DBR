@@ -86,6 +86,8 @@
 | T5 | `cargo remove` 뒤 루트 Cargo.toml의 빈 `[workspace.dependencies]`가 사라짐 | cargo가 빈 표를 지움 | 의존성 바꾼 뒤 `git diff Cargo.toml` 확인, 사라졌으면 되돌린다 | 작업 11 |
 | T6 | 파이썬 스크립트로 Rust·문서를 고치자 `\r`·`\t`·`\u{…}`가 줄바꿈·탭·오류로 바뀜 | heredoc 속 파이썬 문자열이 백슬래시를 해석 | 백슬래시가 든 글은 Edit 도구로 고치거나 `chr(92)`로 만들고, 고친 뒤 `grep -P '\t'`로 확인 | 계획 2 작업 12·지도 탭 |
 | T7 | `measure_window.py` 출력을 파이프로 `tail`에 넘기면 끝나지 않음 | 띄운 dbr.exe가 파이썬의 출력 파이프를 물려받아 파이프가 안 닫힘 | 출력은 파일로 받고(`> 파일`) 읽는다 (`tools/measure_python.md` Rust판 절) | 계획 2 작업 12 |
+| T8 | CRLF인 `.rs`의 diff가 파일 전체로 잡힘 | `cargo fmt`가 고친 파일을 LF로 다시 씀 | fmt 뒤 고친 파일을 CRLF로 다시 쓰고 `file`로 확인 | 계획 2 작업 13 |
+| T9 | egui 메뉴에서 체크하면 메뉴가 닫히고, 꺼진 체크 상자가 안 보임 | 메뉴 기본값 `PopupCloseBehavior::CloseOnClick`, `menu_style`이 위젯 테두리(`bg_stroke`)를 지움 | 여러 번 고르는 메뉴는 `MenuConfig`에 `CloseOnClickOutside`, 체크 상자는 직접 그린다(`app::tick`, D075) | 계획 2 작업 13 |
 
 ## R§5 환경과 도구
 - Windows 11, pwsh 7, rustup·cargo·rustfmt 설치됨. Rust 1.100 (rust-toolchain.toml로 고정, 뼈대 작업)
