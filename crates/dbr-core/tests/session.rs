@@ -344,6 +344,25 @@ fn stop_saves_records_that_failed_to_save() {
 }
 
 #[test]
+fn refresh_tells_when_it_ran_and_when_next() {
+    // 화면 상태 줄(D083)이 마지막 갱신·다음 갱신 시각을 보이게 갱신마다 알린다
+    let server = Server::start();
+    one_route(&server, false);
+    let mut rig = Rig::new(&server, "refreshed");
+    rig.start();
+    rig.take();
+    rig.session.poll();
+    let updates = rig.take();
+    let Some(Update::Refreshed { at, next }) = updates
+        .iter()
+        .find(|u| matches!(u, Update::Refreshed { .. }))
+    else {
+        panic!("{updates:?}");
+    };
+    assert_eq!(*next - *at, TimeDelta::seconds(25));
+}
+
+#[test]
 fn wake_logs_gap_refreshes_now_and_runs_missed_schedule() {
     let server = Server::start();
     one_route(&server, false);

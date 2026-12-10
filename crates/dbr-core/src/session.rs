@@ -116,6 +116,11 @@ pub enum Update {
         start: bool,
         applied: bool,
     },
+    /// 기록 중 갱신 한 번을 마쳤다: 마친 시각, 다음 갱신 예정 (화면 상태 줄, D083)
+    Refreshed {
+        at: NaiveDateTime,
+        next: NaiveDateTime,
+    },
 }
 
 /// 처음 값 (ini).
@@ -375,6 +380,10 @@ impl Session {
         };
         self.due = base + interval;
         self.refreshed = (self.clock)();
+        self.send(Update::Refreshed {
+            at: self.refreshed,
+            next: self.due,
+        });
     }
 
     /// 원본 【6-36】【6-38】: 완료 전환 뒤 저장.

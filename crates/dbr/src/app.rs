@@ -68,6 +68,54 @@ struct Row {
     status: String,
 }
 
+/// 메뉴바 상태 줄 (D083): 기록 중인지, 마지막·다음 갱신, 예약
+#[derive(Clone, Copy)]
+struct Status {
+    recording: bool,
+    /// 마지막 갱신, 다음 갱신 예정
+    refreshed: Option<(NaiveDateTime, NaiveDateTime)>,
+    start_at: Option<NaiveDateTime>,
+    stop_at: Option<NaiveDateTime>,
+}
+
+impl Status {
+    /// 보일 글과 경고 여부: 다음 갱신 예정에서 60초를 넘기면 경고 (깨어남 판정과 같은 여유, D044)
+    fn line(&self, now: NaiveDateTime) -> (String, bool) {
+        let day = |t: NaiveDateTime| t.format("%Y-%m-%d %H:%M").to_string();
+        if !self.recording {
+            let text = self.start_at.map_or_else(
+                || "○ 기록 대기".to_owned(),
+                |t| format!("○ 시작 예약 {}", day(t)),
+            );
+            return (text, false);
+        }
+        let (mut text, warn) = match self.refreshed {
+            None => ("● 기록 중 · 첫 갱신 기다리는 중".to_owned(), false),
+            Some((at, next)) => {
+                let clock = at.format("%H:%M:%S");
+                let late = now - next;
+                if late > chrono::TimeDelta::seconds(60) {
+                    let minutes = (now - at).num_minutes();
+                    (
+                        format!("● 기록 중 · {minutes}분째 갱신 없음 (마지막 {clock})"),
+                        true,
+                    )
+                } else {
+                    let left = (next - now).num_seconds().max(0);
+                    (
+                        format!("● 기록 중 · 마지막 갱신 {clock} · 다음 {left}초"),
+                        false,
+                    )
+                }
+            }
+        };
+        if let Some(t) = self.stop_at {
+            text = format!("{text} · 중지 예약 {}", day(t));
+        }
+        (text, warn)
+    }
+}
+
 #[expect(
     clippy::struct_excessive_bools,
     reason = "서로 무관한 화면 상태(노선 준비·로그 접힘·보관소·자동 시작·종료 확인)"
@@ -116,6 +164,8 @@ pub struct App {
     /// 시작·중지 예약 시각 (작업 스레드도 같은 값을 들고 시각이 되면 알린다)
     start_at: Option<NaiveDateTime>,
     stop_at: Option<NaiveDateTime>,
+    /// 기록 중 마지막 갱신과 다음 갱신 예정 (상태 줄, D083)
+    refreshed: Option<(NaiveDateTime, NaiveDateTime)>,
     /// 실행 시 자동 기록 시작이 아직 남았다 (첫 노선 준비 때 한 번, 원본 【6-28】)
     autostart: bool,
     /// 기록 중 OS 절전 방지 (D044). 놓으면 풀린다
@@ -326,6 +376,7 @@ impl App {
             confirm: None,
             start_at: None,
             stop_at: None,
+            refreshed: None,
             autostart,
             awake: None,
             quitting: false,
@@ -422,14 +473,17 @@ impl App {
                 }
                 Update::Started { path, .. } => {
                     self.live = Some(path);
+                    self.refreshed = None;
                     self.tick = Instant::now();
                     self.keep_awake();
                 }
                 Update::Stopped => {
                     self.live = None;
                     self.stop_at = None;
+                    self.refreshed = None;
                     self.awake = None;
                 }
+                Update::Refreshed { at, next } => self.refreshed = Some((at, next)),
                 Update::NotReady => {
                     self.notice = Some("노선 정보 초기화가 완료되지 않았습니다.".into());
                 }
@@ -877,6 +931,20 @@ impl App {
                     self.help = Some(Help::Info);
                 }
             });
+            // 상태 줄 (D083): 메뉴 오른쪽, 경고면 경고색
+            let status = Status {
+                recording: self.recording(),
+                refreshed: self.refreshed,
+                start_at: self.start_at,
+                stop_at: self.stop_at,
+            };
+            let (text, warn) = status.line(Local::now().naive_local());
+            ui.add_space(16.0);
+            if warn {
+                ui.colored_label(ui.visuals().warn_fg_color, text);
+            } else {
+                ui.label(text);
+            }
             // 원본 메뉴바 오른쪽 정보 줄
             ui.with_layout(Layout::right_to_left(Align::Center), dialogs::corner);
         });
@@ -1571,6 +1639,54 @@ mod tests {
         }
         // F11에서 더한 것: 시스템 기본 테마, 단축키 목록
         assert!(themes.contains(&"시스템 기본") && MENU_HELP.contains(&"단축키"));
+    }
+
+    #[test]
+    fn app_status_shows_recording_state() {
+        // 상태 줄 (D083): 기록 전·예약·기록 중·갱신 끊김
+        let t = |h, m, s| {
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 11)
+                .and_then(|d| d.and_hms_opt(h, m, s))
+                .expect("시각")
+        };
+        let idle = Status {
+            recording: false,
+            refreshed: None,
+            start_at: None,
+            stop_at: None,
+        };
+        assert_eq!(idle.line(t(9, 0, 0)), ("○ 기록 대기".to_owned(), false));
+        let booked = Status {
+            start_at: Some(t(10, 30, 0)),
+            ..idle
+        };
+        assert_eq!(booked.line(t(9, 0, 0)).0, "○ 시작 예약 2026-12-11 10:30");
+        let first = Status {
+            recording: true,
+            ..idle
+        };
+        assert_eq!(first.line(t(9, 0, 0)).0, "● 기록 중 · 첫 갱신 기다리는 중");
+        let running = Status {
+            refreshed: Some((t(9, 0, 0), t(9, 0, 25))),
+            stop_at: Some(t(23, 0, 0)),
+            ..first
+        };
+        assert_eq!(
+            running.line(t(9, 0, 10)),
+            (
+                "● 기록 중 · 마지막 갱신 09:00:00 · 다음 15초 · 중지 예약 2026-12-11 23:00"
+                    .to_owned(),
+                false
+            )
+        );
+        // 다음 갱신 예정에서 60초를 넘기면 경고 (깨어남 판정과 같은 여유, D044)
+        assert!(!running.line(t(9, 1, 25)).1);
+        let (text, warn) = running.line(t(9, 3, 30));
+        assert!(warn);
+        assert_eq!(
+            text,
+            "● 기록 중 · 3분째 갱신 없음 (마지막 09:00:00) · 중지 예약 2026-12-11 23:00"
+        );
     }
 
     #[test]

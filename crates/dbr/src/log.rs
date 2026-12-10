@@ -68,13 +68,14 @@ pub fn lines(update: &Update) -> Vec<String> {
             .into(),
         ],
         // 원본은 확인 창 (화면이 띄운다), 중지 줄은 중지를 누른 화면이 쓴다
-        // 인증키 확인 결과·API 현황은 창이 보인다
+        // 인증키 확인 결과·API 현황은 창이, 갱신 시각은 상태 줄이 보인다
         Update::NotReady
         | Update::NoRoutes
         | Update::StartFailed(_)
         | Update::Stopped
         | Update::KeysChecked { .. }
-        | Update::ApiStats { .. } => Vec::new(),
+        | Update::ApiStats { .. }
+        | Update::Refreshed { .. } => Vec::new(),
     }
 }
 
