@@ -600,6 +600,36 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
 }
 
+/// 정류소 이름을 `slanted`에 넘길 자리. 키운 이름은 글자 상자 왼쪽 아래를 원 바깥 45° 자리에 둔다 (D071).
+/// 위에서 세로선이 내려오는 정류소는 상자 왼쪽 끝이 선 밖에 오게 오른쪽으로 민다 (D079)
+fn name_origin(p: Pos2, r: f32, h: f32, enlarged: bool, line_above: bool) -> Pos2 {
+    // `slanted`가 여백을 -45°로 돌려 더하면 가로로 여백·√2 오른쪽이다
+    let margin = TEXT_MARGIN * SQRT_2;
+    let at = if enlarged {
+        let corner = p + vec2(1.0, -1.0) * (r + 1.0) / SQRT_2;
+        corner - Vec2::splat(h / SQRT_2) - vec2(margin, 0.0)
+    } else {
+        pos2(p.x + TEXT_X_OFFSET, p.y - r - 2.0)
+    };
+    let left = at.x + margin;
+    let clear = p.x + ROUTE_W / 2.0;
+    if line_above && left < clear {
+        at + vec2(clear - left, 0.0)
+    } else {
+        at
+    }
+}
+
+/// 출발·회차·종점 이름 pt: 이름 +1pt에서 1pt씩 줄여 `room`(가장 긴 보통 이름이 올라가는 높이) 안에 드는
+/// 가장 큰 크기, 안 되면 원본 글자 크기. `rise(pt)`는 그 크기일 때 원 중심에서 이름 위 끝까지 높이 (D079)
+fn special_name_pt(g: &Grid, room: f32, rise: impl Fn(f32) -> f32) -> f32 {
+    let mut size = g.name + 1.0;
+    while size - 1.0 >= g.font && rise(size) > room {
+        size -= 1.0;
+    }
+    size
+}
+
 /// Qt 글자 상자 왼쪽 위 `origin`에 -45° 돌린 글자 (원본 `setRotation(-45)` + `setPos`).
 /// `outline`: 글자 둘레에 두를 색 (버스 번호, D073)
 fn slanted(
@@ -703,30 +733,38 @@ fn paint_route(ui: &Ui, map: &RouteMap, layout: &Grid, at: &[Pos2], origin: Vec2
             let font = FontId::proportional(pt(layout.number()));
             ((i + 1).to_string(), text_color, font, r)
         };
+        let name = short_name(&stop.name);
+        let line_above = i > 0 && i.is_multiple_of(layout.per_row);
+        let place = |font: &FontId| {
+            let h = ui.ctx().fonts_mut(|f| f.row_height(font));
+            name_origin(p, r, h, layout.name > layout.font, line_above)
+        };
         let (name_color, name_font) = if special.is_some() {
-            (ink, bold(pt(layout.name + 1.0)))
+            let rise = |text: &str, font: &FontId, radius: f32| {
+                let width = painter
+                    .layout_no_wrap(text.to_owned(), font.clone(), ink)
+                    .size()
+                    .x;
+                let height = ui.ctx().fonts_mut(|f| f.row_height(font));
+                let at = name_origin(p, radius, height, layout.name > layout.font, false);
+                p.y - (at.y - width / SQRT_2)
+            };
+            // 첫 줄은 위에 원이 없다. 아니면 가장 긴 보통 이름(9글자+..)만큼만 올라간다
+            let room = if i < layout.per_row {
+                f32::INFINITY
+            } else {
+                let longest = format!("{}..", "가".repeat(NAME_CHARS));
+                let normal = FontId::proportional(pt(layout.name));
+                rise(&longest, &normal, layout.circle())
+            };
+            let size = special_name_pt(layout, room, |s| rise(&name, &bold(pt(s)), r));
+            (ink, bold(pt(size)))
         } else {
             (weak, FontId::proportional(pt(layout.name)))
         };
-        let name_at = if layout.name > layout.font {
-            // 키운 이름은 글자 상자 왼쪽 아래가 원 바깥 45° 자리에 오게 해 원에 겹치지 않는다 (D071)
-            let h = ui.ctx().fonts_mut(|f| f.row_height(&name_font));
-            let corner = p + vec2(1.0, -1.0) * (r + 1.0) / SQRT_2;
-            corner
-                - Vec2::splat(h / SQRT_2)
-                - Rot2::from_angle(-FRAC_PI_4) * Vec2::splat(TEXT_MARGIN)
-        } else {
-            pos2(p.x + TEXT_X_OFFSET, p.y - r - 2.0)
-        };
+        let name_at = place(&name_font);
         painter.text(p, Align2::CENTER_CENTER, label, font, label_color);
-        slanted(
-            ui,
-            name_at,
-            &short_name(&stop.name),
-            name_font,
-            name_color,
-            None,
-        );
+        slanted(ui, name_at, &name, name_font, name_color, None);
     }
 }
 
@@ -1194,6 +1232,40 @@ mod tests {
             assert!(ratio >= 4.5, "{ratio}");
             assert!(theme::ratio(name, c.text) >= 1.5, "{name:?}");
         }
+    }
+
+    #[test]
+    fn map_name_clears_line_from_row_above() {
+        // 위에서 세로선이 내려오는 정류소: 45° 이름 상자 왼쪽 끝이 선 밖 (키운 이름·원본 크기 모두)
+        let p = pos2(100.0, 300.0);
+        for enlarged in [true, false] {
+            for (r, h) in [(8.0, 10.0), (12.0, 18.0)] {
+                let at = name_origin(p, r, h, enlarged, true);
+                assert!(at.x + TEXT_MARGIN * SQRT_2 >= p.x + ROUTE_W / 2.0, "{at:?}");
+                // 세로선이 없으면 자리 그대로 (D071)
+                let plain = name_origin(p, r, h, enlarged, false);
+                assert!(near(plain.y, at.y) && plain.x <= at.x);
+            }
+        }
+        let plain = name_origin(p, 12.0, 18.0, true, false);
+        // 세로선이 없으면 상자 왼쪽 아래가 원 바깥 45° 자리
+        let left = plain.x + TEXT_MARGIN * SQRT_2;
+        let corner = p + vec2(1.0, -1.0) * 13.0 / SQRT_2;
+        assert!(near(left, corner.x - 18.0 / SQRT_2));
+    }
+
+    #[test]
+    fn map_special_name_shrinks_to_clear_row_above() {
+        // 1020(54개)을 1366 창의 지도 칸(780x750)에: 굵고 큰 종점 이름이 윗줄 원에 닿지 않을 때까지 줄인다
+        let g = fill(grid(54, 780.0, 750.0), 54, 750.0);
+        let room = g.cell_h - g.circle() - TEXT_MARGIN;
+        // 11글자(9글자+..)를 글자 폭 1em으로 어림한 높이
+        let rise = |size: f32| (g.circle_special() + 1.0 + (11.0 + 1.3) * pt(size)) / SQRT_2;
+        let size = special_name_pt(&g, room, rise);
+        assert!(rise(size) <= room || near(size, g.font), "{size} {room}");
+        assert!(size < g.name + 1.0);
+        // 자리가 넉넉하면(첫 줄) 원래대로 이름 +1pt
+        assert!(near(special_name_pt(&g, f32::INFINITY, rise), g.name + 1.0));
     }
 
     #[test]
