@@ -2,16 +2,18 @@
 //! 좌표 계산은 원본 【4-6】【4-14】와 같고, 그리기는 egui painter로 한다.
 
 use std::collections::HashMap;
-use std::f32::consts::FRAC_PI_4;
+use std::f32::consts::{FRAC_PI_4, SQRT_2};
+use std::sync::Arc;
 
 use dbr_core::api::Item;
 use dbr_core::judge::{Route, Stop};
 use eframe::egui::{
     self, Align2, Color32, FontFamily, FontId, Id, Pos2, Rect, RichText, Sense, Stroke,
-    TextureHandle, Ui, Vec2, emath::Rot2, epaint::TextShape, pos2, vec2,
+    TextureHandle, Ui, Vec2, emath::GuiRounding, emath::Rot2, epaint::TextShape, pos2, vec2,
 };
 
 use crate::images;
+use crate::theme;
 
 // 원본 【2-8】 크기 (화면 점)
 const STOPS_PER_ROW: usize = 15;
@@ -24,14 +26,37 @@ const CIRCLE_R_SPECIAL: f32 = 13.0;
 const TEXT_X_OFFSET: f32 = -1.0;
 const FONT_CAP: f32 = 150.0;
 const MIN_MAP_WIDTH: f32 = 600.0;
-/// 선 두께 (원본 3px, D050 두 겹 모두)
-const LINE: f32 = 3.0;
+/// 선 (D073): 노선 색 10px 위쪽(세로 구간은 바깥쪽) 5px에 속도 색, 그 안쪽 1px 진회색 구분선
+const ROUTE_W: f32 = 10.0;
+const SPEED_W: f32 = 5.0;
+const DIVIDER_W: f32 = 1.0;
+const DIVIDER: Color32 = Color32::from_rgb(0x40, 0x40, 0x40);
+/// 정류소 번호 원 테두리 (원본 2px)
+const STATION_STROKE: f32 = 3.0;
+/// 행을 넘는 세로 선과 ↓ 사이 (원본은 선 위에 겹침)
+const ARROW_GAP: f32 = 4.0;
+/// 지도 맨 위 여백: 가장 높이 올라가는 이름도 이만큼 띄운다 (제목은 지도 밖 머리 줄, D076)
+const TOP_GAP: f32 = 8.0;
+/// 정류소 이름 최대 글자 수 (넘으면 뒤에 "..", D073)
+const NAME_CHARS: usize = 9;
+/// 정류소 번호 글자 상한 (pt, 원 안에 들게)
+const NUMBER_MAX: f32 = 9.0;
+/// 정류소 이름 글자 상한 (pt, D071)
+const NAME_MAX: f32 = 12.0;
 /// 버스 아이콘 크기 (D051 약 32px, 원본 25px)
 const ICON: f32 = 32.0;
+/// 도착 예정 표 한 칸 폭 (원본 100px, "1시간 17분 35초"가 들게, D073)
+const ARRIVAL_W: f32 = 116.0;
 /// 도착 예정 표 높이 (원본 65px)
 const TABLE_H: f32 = 65.0;
-/// 회차 이후 선 어둡게 (원본 `darken_color(.., 0.58)`)
-const AFTER_TURN: f64 = 0.58;
+/// 정류소 이름은 흐린 글자와 본문 글자의 중간 (D073): 라이트는 더 검게, 다크는 더 희게
+const NAME_TONE: f32 = 0.5;
+/// 버스 번호 둘레 후광 (D073): 안쪽은 배경색, 바깥은 옅은 배경색
+const OUTLINE: f32 = 1.5;
+const HALO: f32 = 3.0;
+const HALO_ALPHA: f32 = 0.5;
+/// 버스 번호와 아이콘 오른쪽 위 모서리 사이 (글자 줄 방향 거리, D073)
+const NUMBER_GAP: f32 = 4.0;
 /// Qt 글자 상자의 안쪽 여백 (`QGraphicsTextItem` 문서 여백 4px). 원본 `setPos`는 이 상자 기준이다
 const TEXT_MARGIN: f32 = 4.0;
 
@@ -77,54 +102,6 @@ pub fn route_color(rtype: &str) -> Color32 {
     }
 }
 
-/// 원본 【3-2】 `darken_color`: HSV 명도만 `factor`배 (파이썬 colorsys와 같은 계산)
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::float_cmp,
-    reason = "colorsys처럼 같은 값 비교, 0~1 값을 원본 int(x*255)처럼 자른다"
-)]
-pub fn darken(color: Color32, factor: f64) -> Color32 {
-    let [red, green, blue] = [color.r(), color.g(), color.b()].map(|c| f64::from(c) / 255.0);
-    let (maxc, minc) = (red.max(green).max(blue), red.min(green).min(blue));
-    let value = (maxc * factor).max(0.0);
-    let rgb = if maxc == minc {
-        (value, value, value)
-    } else {
-        // colorsys.rgb_to_hsv → hsv_to_rgb
-        let range = maxc - minc;
-        let sat = range / maxc;
-        let (rc, gc, bc) = (
-            (maxc - red) / range,
-            (maxc - green) / range,
-            (maxc - blue) / range,
-        );
-        let hue = if red == maxc {
-            bc - gc
-        } else if green == maxc {
-            2.0 + rc - bc
-        } else {
-            4.0 + gc - rc
-        };
-        let hue = (hue / 6.0).rem_euclid(1.0);
-        let sector = (hue * 6.0) as i32;
-        let frac = hue * 6.0 - f64::from(sector);
-        let low = value * (1.0 - sat);
-        let fall = value * (1.0 - sat * frac);
-        let rise = value * (1.0 - sat * (1.0 - frac));
-        match sector % 6 {
-            0 => (value, rise, low),
-            1 => (fall, value, low),
-            2 => (low, value, rise),
-            3 => (low, fall, value),
-            4 => (rise, low, value),
-            _ => (value, low, fall),
-        }
-    };
-    let byte = |c: f64| (c * 255.0) as u8;
-    Color32::from_rgb(byte(rgb.0), byte(rgb.1), byte(rgb.2))
-}
-
 /// 구간 속도 색 (원본 【4-13】 경계 10·20 km/h, 색은 D050: 라이트·다크에서 3:1 이상).
 /// 속도가 없으면(음수) `None`
 pub fn speed_color(speed: Option<f64>, dark: bool) -> Option<Color32> {
@@ -151,13 +128,40 @@ pub fn speed_color(speed: Option<f64>, dark: bool) -> Option<Color32> {
     })
 }
 
-/// 배치 (원본 【4-6】 `_calc_layout`): 한 행 정류소 수, 칸 크기, 글자 pt
+/// 배치 (원본 【4-6】 `_calc_layout`): 한 행 정류소 수, 칸 크기, 글자 pt, 정류소 이름 글자 pt, 첫 행 y
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Grid {
     pub per_row: usize,
     pub cell_w: f32,
     pub cell_h: f32,
     pub font: f32,
+    pub name: f32,
+    pub top: f32,
+}
+
+/// 이름 글자가 커진 비율만큼 원·번호·버스 번호도 키운다 (D073, 상한 있음)
+impl Grid {
+    fn grow(&self) -> f32 {
+        self.name / self.font
+    }
+
+    fn circle(&self) -> f32 {
+        CIRCLE_R * self.grow().min(1.5)
+    }
+
+    fn circle_special(&self) -> f32 {
+        CIRCLE_R_SPECIAL * self.grow().min(1.4)
+    }
+
+    /// 정류소 번호 pt
+    fn number(&self) -> f32 {
+        self.name.min(NUMBER_MAX).max(self.font)
+    }
+
+    /// 버스 번호 pt (원본 글자 +4, 이름이 커지면 이름 +2, D073)
+    fn bus(&self) -> f32 {
+        (self.font + 4.0).max(self.name + 2.0)
+    }
 }
 
 pub fn grid(n: usize, view_w: f32, view_h: f32) -> Grid {
@@ -169,6 +173,8 @@ pub fn grid(n: usize, view_w: f32, view_h: f32) -> Grid {
             cell_w: CELL_W,
             cell_h: CELL_H,
             font: 6.0,
+            name: 6.0,
+            top: PAD_Y,
         };
     }
     // 원본 max(5, int(usable_w // CELL_W)) → 최대 15 → 정류소 수 이하
@@ -192,6 +198,39 @@ pub fn grid(n: usize, view_w: f32, view_h: f32) -> Grid {
         cell_w,
         cell_h,
         font,
+        name: font,
+        top: PAD_Y,
+    }
+}
+
+/// 남는 세로 공간까지 행 간격을 넓히고(원본은 칸 폭 이하), 정류소 이름 글자를 칸에 맞춰 키운다 (D071).
+/// 45° 이름은 옆 이름과 `cell_w/√2` 떨어지고, 이름 높이는 `글자 수·글자/√2`라 두 쪽 모두 넘지 않게 한다.
+/// 이름을 키우면 첫 행 이름이 지도 위 끝에 닿지 않게 위 여백도 그만큼 둔다 (D073).
+pub fn fill(g: Grid, n: usize, view_h: f32) -> Grid {
+    let rows = n.div_ceil(g.per_row).max(1);
+    let chars = f(NAME_CHARS + 1);
+    let cell_h_below = |top: f32| ((view_h - top - 60.0) / f(rows)).max(g.cell_h);
+    let name_for = |cell_h: f32| {
+        let px = (g.cell_w * 0.5).min((cell_h - CIRCLE_R - 12.0) * SQRT_2 / chars);
+        (px * 72.0 / 96.0)
+            .floor()
+            .clamp(g.font, NAME_MAX.max(g.font))
+    };
+    let name = name_for(cell_h_below(g.top));
+    if name <= g.font {
+        return Grid {
+            cell_h: cell_h_below(g.top),
+            ..g
+        };
+    }
+    // 출발 이름(굵게 +1pt)이 가장 높이 올라간다
+    let top = (TOP_GAP + pt(name + 1.0) * chars / SQRT_2 + CIRCLE_R_SPECIAL * 1.4).max(g.top);
+    let cell_h = cell_h_below(top);
+    Grid {
+        cell_h,
+        name: name_for(cell_h).min(name),
+        top,
+        ..g
     }
 }
 
@@ -205,53 +244,78 @@ pub fn coords(n: usize, g: &Grid) -> Vec<Pos2> {
             } else {
                 g.per_row - 1 - col
             };
-            pos2(PAD_X + f(col) * g.cell_w, PAD_Y + f(row) * g.cell_h)
+            pos2(PAD_X + f(col) * g.cell_w, g.top + f(row) * g.cell_h)
         })
         .collect()
 }
 
-/// 선 하나 (그리기 명령)
+/// 정류소 사이 선의 띠 하나: `from`→`to` 중심선에서 `normal` 쪽으로 `band[0]`~`band[1]` px
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Line {
     pub from: Pos2,
     pub to: Pos2,
+    /// 위쪽(가로 구간) 또는 바깥쪽(세로 구간) 단위 벡터
+    pub normal: Vec2,
+    pub band: [f32; 2],
     pub color: Color32,
 }
 
-/// 정류소 사이 선 (D050): 아래 노선 색(회차 이후 어둡게), 속도가 있으면 바로 붙은 위쪽
-/// (행을 넘는 세로 구간은 바깥쪽)에 속도 색. 구간 i의 속도는 순번 i+2 (원본 `_speed_color(i + 2)`)
+impl Line {
+    /// 화면 픽셀에 맞춘 띠 사각형 (`origin`은 지도 왼쪽 위)
+    fn rect(&self, origin: Vec2, pixels_per_point: f32) -> Rect {
+        let snap = |p: Pos2| (p + origin).round_to_pixels(pixels_per_point);
+        let (a, b) = (snap(self.from), snap(self.to));
+        Rect::from_two_pos(
+            a + self.normal * self.band[0],
+            b + self.normal * self.band[1],
+        )
+    }
+}
+
+/// 정류소 사이 선 (D073): 노선 색 바탕 띠를 모두 그린 뒤, 속도가 있는 구간은 위쪽(세로 구간은
+/// 바깥쪽) 절반을 속도 색으로 덧칠하고 그 안쪽에 진회색 구분선을 둔다.
+/// 구간 i의 속도는 순번 i+2 (원본 `_speed_color(i + 2)`)
 pub fn lines(
     at: &[Pos2],
     g: &Grid,
-    turn: Option<usize>,
     speeds: &HashMap<i64, f64>,
     route: Color32,
     dark: bool,
 ) -> Vec<Line> {
-    let dimmed = darken(route, AFTER_TURN);
-    let mut out = Vec::new();
-    for i in 0..at.len().saturating_sub(1) {
-        let (a, b) = (at[i], at[i + 1]);
-        let row = i / g.per_row;
-        let (to, shift) = if row == (i + 1) / g.per_row {
-            (b, vec2(0.0, -LINE))
-        } else {
-            let out = if row.is_multiple_of(2) { LINE } else { -LINE };
-            (pos2(a.x, b.y), vec2(out, 0.0))
-        };
-        let color = if turn.is_some_and(|t| i >= t) {
-            dimmed
-        } else {
-            route
-        };
-        out.push(Line { from: a, to, color });
+    let half = ROUTE_W / 2.0;
+    let segments: Vec<(Pos2, Pos2, Vec2)> = (0..at.len().saturating_sub(1))
+        .map(|i| {
+            let (a, b) = (at[i], at[i + 1]);
+            let row = i / g.per_row;
+            if row == (i + 1) / g.per_row {
+                (a, b, vec2(0.0, -1.0))
+            } else {
+                // 행을 넘는 곳은 세로로 내려간다. 짝수 행은 오른쪽 끝, 홀수 행은 왼쪽 끝
+                let out = if row.is_multiple_of(2) { 1.0 } else { -1.0 };
+                (a, pos2(a.x, b.y), vec2(out, 0.0))
+            }
+        })
+        .collect();
+    let line = |(from, to, normal): (Pos2, Pos2, Vec2), band, color| Line {
+        from,
+        to,
+        normal,
+        band,
+        color,
+    };
+    let mut out: Vec<Line> = segments
+        .iter()
+        .map(|&s| line(s, [-half, half], route))
+        .collect();
+    for (i, &s) in segments.iter().enumerate() {
         let seq = i64::try_from(i + 2).unwrap_or(i64::MAX);
         if let Some(color) = speed_color(speeds.get(&seq).copied(), dark) {
-            out.push(Line {
-                from: a + shift,
-                to: to + shift,
-                color,
-            });
+            out.push(line(s, [half - SPEED_W, half], color));
+            out.push(line(
+                s,
+                [half - SPEED_W - DIVIDER_W, half - SPEED_W],
+                DIVIDER,
+            ));
         }
     }
     out
@@ -312,8 +376,9 @@ pub fn place(stations: &[Stop], at: &[Pos2], g: &Grid, buses: &[Item]) -> Vec<Pl
             })
         })
         .collect();
-    let y_step = 12.0 + g.font;
-    let sep = 15.0 + (g.font - 6.0) * 3.0;
+    // 원본은 글자 pt 기준, 이름을 키우면 버스 번호도 커지므로 이름 pt 기준 (같으면 원본 그대로)
+    let y_step = 12.0 + g.name;
+    let sep = 15.0 + (g.name - 6.0) * 3.0;
     // 원본 round()는 반올림이 짝수 쪽이다
     let line = |p: &Placed| (p.at.y / y_step).round_ties_even();
     let mut order: Vec<usize> = (0..placed.len()).collect();
@@ -336,12 +401,12 @@ pub fn place(stations: &[Stop], at: &[Pos2], g: &Grid, buses: &[Item]) -> Vec<Pl
     placed
 }
 
-/// 원본 【3-3】 `truncate_name`
+/// 정류소 이름: 9자까지, 넘으면 9자 뒤에 ".." (원본 【3-3】 `truncate_name`은 8자·7자, D073)
 fn short_name(name: &str) -> String {
-    if name.chars().count() <= 8 {
+    if name.chars().count() <= NAME_CHARS {
         name.to_owned()
     } else {
-        name.chars().take(7).chain("..".chars()).collect()
+        name.chars().take(NAME_CHARS).chain("..".chars()).collect()
     }
 }
 
@@ -425,9 +490,9 @@ pub fn arrivals(placed: &[Placed], buses: &[Item], table_w: f32) -> Vec<usize> {
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     let width = if table_w < 200.0 { 700.0 } else { table_w };
-    let room = (width - 160.0).max(100.0);
+    let room = (width - 160.0).max(ARRIVAL_W);
     let max_cols = (1..=64)
-        .take_while(|k| f(*k) * 100.0 <= room)
+        .take_while(|k| f(*k) * ARRIVAL_W <= room)
         .count()
         .max(1);
     let last = sorted
@@ -444,9 +509,20 @@ pub fn arrivals(placed: &[Placed], buses: &[Item], table_w: f32) -> Vec<usize> {
     }
 }
 
-/// 화면 배율에 맞는 아이콘 (D051): 1.5배 미만이면 32px, 그 이상이면 64px
+/// 화면 배율에 맞는 아이콘 (D051): 1배면 32px, 그보다 크면 64px (32px를 키우면 번진다, D073)
 pub fn icon_index(pixels_per_point: f32) -> usize {
-    usize::from(pixels_per_point >= 1.5)
+    usize::from(pixels_per_point > 1.0)
+}
+
+/// 버스 번호 글자 상자 기준점 (D077, 원본 `(x-2, y-18)`): 정류소 이름(원 바깥 45° 자리)처럼 글자 상자
+/// 왼쪽 아래를 아이콘 오른쪽 위 모서리에서 45° 바깥 `NUMBER_GAP` 자리에 두고, 글자 상자 아래 변이
+/// 그 모서리에 닿을 때까지(`NUMBER_GAP`·√2) 세로로만 내린다. `h`는 글자 줄 높이
+fn number_at(p: Pos2, shift: f32, h: f32) -> Pos2 {
+    let corner = p
+        + vec2(shift, 0.0)
+        + vec2(1.0, -1.0) * (ICON / 2.0 + NUMBER_GAP / SQRT_2)
+        + vec2(0.0, NUMBER_GAP * SQRT_2);
+    corner - Vec2::splat(h / SQRT_2) - Rot2::from_angle(-FRAC_PI_4) * Vec2::splat(TEXT_MARGIN)
 }
 
 /// 노선 하나의 지도 자료
@@ -524,12 +600,33 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
 }
 
-/// Qt 글자 상자 왼쪽 위 `origin`에 -45° 돌린 글자 (원본 `setRotation(-45)` + `setPos`)
-fn slanted(ui: &Ui, origin: Pos2, text: &str, font: FontId, color: Color32) {
+/// Qt 글자 상자 왼쪽 위 `origin`에 -45° 돌린 글자 (원본 `setRotation(-45)` + `setPos`).
+/// `outline`: 글자 둘레에 두를 색 (버스 번호, D073)
+fn slanted(
+    ui: &Ui,
+    origin: Pos2,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    outline: Option<Color32>,
+) {
     let painter = ui.painter();
     let galley = painter.layout_no_wrap(text.to_owned(), font, color);
     let turn = Rot2::from_angle(-FRAC_PI_4);
     let pos = origin + turn * Vec2::splat(TEXT_MARGIN);
+    if let Some(edge) = outline {
+        // 여덟 방향으로 밀어 바깥은 옅게, 안쪽은 진하게 배경색으로 먼저 찍는다
+        for (dist, color) in [(HALO, edge.gamma_multiply(HALO_ALPHA)), (OUTLINE, edge)] {
+            for step in 0..8_u8 {
+                let off = Rot2::from_angle(f32::from(step) * FRAC_PI_4) * vec2(dist, 0.0);
+                painter.add(
+                    TextShape::new(pos + off, Arc::clone(&galley), color)
+                        .with_override_text_color(color)
+                        .with_angle(-FRAC_PI_4),
+                );
+            }
+        }
+    }
     painter.add(TextShape::new(pos, galley, color).with_angle(-FRAC_PI_4));
 }
 
@@ -537,44 +634,37 @@ fn slanted(ui: &Ui, origin: Pos2, text: &str, font: FontId, color: Color32) {
 fn paint_route(ui: &Ui, map: &RouteMap, layout: &Grid, at: &[Pos2], origin: Vec2) {
     let painter = ui.painter();
     let visuals = ui.visuals();
-    let (text_color, weak) = (visuals.text_color(), visuals.weak_text_color());
+    let (text_color, weak) = (
+        visuals.text_color(),
+        visuals
+            .weak_text_color()
+            .lerp_to_gamma(visuals.text_color(), NAME_TONE),
+    );
     let stations = &map.route.stations;
     let n = stations.len();
     let rows = n.div_ceil(layout.per_row);
     let color = route_color(&map.route.rtype);
-    let dimmed = darken(color, AFTER_TURN);
-    let turn = stations.iter().position(|s| s.turn);
-    let dark = visuals.dark_mode;
-    for line in lines(at, layout, turn, &map.speeds, color, dark) {
-        painter.line_segment(
-            [line.from + origin, line.to + origin],
-            Stroke::new(LINE, line.color),
-        );
+    let ppp = ui.ctx().pixels_per_point();
+    for line in lines(at, layout, &map.speeds, color, visuals.dark_mode) {
+        painter.rect_filled(line.rect(origin, ppp), 0.0, line.color);
     }
     // 행을 넘는 곳의 ↓ (원본 【4-14】 ⑦)
     for row in 0..rows - 1 {
         let (y, next) = (
-            PAD_Y + f(row) * layout.cell_h,
-            PAD_Y + f(row + 1) * layout.cell_h,
+            layout.top + f(row) * layout.cell_h,
+            layout.top + f(row + 1) * layout.cell_h,
         );
+        // 선(속도 색이 칠해지는 바깥쪽) 밖에 그린다: 선 위에 그리면 같은 색이라 묻힌다.
+        // 화살표 중심을 선 중심에서 양쪽 같은 거리에 둔다 (D073)
+        let arrow = painter.layout_no_wrap("↓".to_owned(), bold(pt(11.0)), color);
+        let off = ROUTE_W / 2.0 + ARROW_GAP + arrow.size().x / 2.0;
         let x = if row.is_multiple_of(2) {
-            PAD_X + f(layout.per_row - 1) * layout.cell_w - 3.0
+            PAD_X + f(layout.per_row - 1) * layout.cell_w + off
         } else {
-            PAD_X - 22.0
+            PAD_X - off
         };
-        let last = ((row + 1) * layout.per_row - 1).min(n - 1);
-        let arrow = if turn.is_some_and(|t| last >= t) {
-            dimmed
-        } else {
-            color
-        };
-        painter.text(
-            pos2(x + TEXT_MARGIN, f32::midpoint(y, next) - 10.0 + TEXT_MARGIN) + origin,
-            Align2::LEFT_TOP,
-            "↓",
-            bold(pt(11.0)),
-            arrow,
-        );
+        let center = pos2(x, f32::midpoint(y, next)) + origin;
+        painter.galley(center - arrow.size() / 2.0, arrow, color);
     }
     for (i, (stop, spot)) in stations.iter().zip(at).enumerate() {
         let p = *spot + origin;
@@ -589,36 +679,46 @@ fn paint_route(ui: &Ui, map: &RouteMap, layout: &Grid, at: &[Pos2], origin: Vec2
         };
         let (label, label_color, font, r) = if let Some(word) = special {
             // 원본: 흰 원에 노선 색 굵은 글자 (D050 노선 색)
-            painter.circle(p, CIRCLE_R_SPECIAL, Color32::WHITE, Stroke::new(2.0, color));
-            (
-                word.to_owned(),
-                color,
-                bold(pt(layout.font + 1.0)),
-                CIRCLE_R_SPECIAL,
-            )
+            let r = layout.circle_special();
+            painter.circle(p, r, Color32::WHITE, Stroke::new(2.0, color));
+            (word.to_owned(), color, bold(pt(layout.number() + 1.0)), r)
         } else {
-            let ring = if turn.is_some_and(|t| i > t) {
-                dimmed
-            } else {
-                color
-            };
+            // 회차 전후 같은 노선 색 (D073)
+            let r = layout.circle();
+            // 테두리만 안쪽으로 굵게: 바깥 지름은 2px 때와 같다 (D073)
+            let inner = r - (STATION_STROKE - 2.0) / 2.0;
             painter.circle(
                 p,
-                CIRCLE_R,
+                inner,
                 visuals.extreme_bg_color,
-                Stroke::new(2.0, ring),
+                Stroke::new(STATION_STROKE, color),
             );
-            let font = FontId::proportional(pt(layout.font));
-            ((i + 1).to_string(), text_color, font, CIRCLE_R)
+            let font = FontId::proportional(pt(layout.number()));
+            ((i + 1).to_string(), text_color, font, r)
         };
-        painter.text(p, Align2::CENTER_CENTER, label, font.clone(), label_color);
-        let name_color = if special.is_some() { label_color } else { weak };
+        let (name_color, name_font) = if special.is_some() {
+            (label_color, bold(pt(layout.name + 1.0)))
+        } else {
+            (weak, FontId::proportional(pt(layout.name)))
+        };
+        let name_at = if layout.name > layout.font {
+            // 키운 이름은 글자 상자 왼쪽 아래가 원 바깥 45° 자리에 오게 해 원에 겹치지 않는다 (D071)
+            let h = ui.ctx().fonts_mut(|f| f.row_height(&name_font));
+            let corner = p + vec2(1.0, -1.0) * (r + 1.0) / SQRT_2;
+            corner
+                - Vec2::splat(h / SQRT_2)
+                - Rot2::from_angle(-FRAC_PI_4) * Vec2::splat(TEXT_MARGIN)
+        } else {
+            pos2(p.x + TEXT_X_OFFSET, p.y - r - 2.0)
+        };
+        painter.text(p, Align2::CENTER_CENTER, label, font, label_color);
         slanted(
             ui,
-            pos2(p.x + TEXT_X_OFFSET, p.y - r - 2.0),
+            name_at,
             &short_name(&stop.name),
-            font,
+            name_font,
             name_color,
+            None,
         );
     }
 }
@@ -638,12 +738,16 @@ fn paint_buses(
     let origin = response.rect.min.to_vec2();
     let icon = icon_index(ui.ctx().pixels_per_point());
     let route = &map.route;
+    // 버스 번호는 가장 진한 글자를 굵게, 배경색 외곽선을 둘러 흐린 정류소 이름과 가른다 (D073)
+    let (number_color, edge) = (ui.visuals().strong_text_color(), ui.visuals().panel_fill);
     let mut hovered = None;
     let hover_at = response.hover_pos();
     for b in placed {
         let bus = &map.buses[b.index];
         let p = b.at + origin;
-        let rect = Rect::from_center_size(p, Vec2::splat(ICON));
+        // 화면 픽셀에 맞춰야 아이콘(저상 글자)이 번지지 않는다
+        let rect = Rect::from_center_size(p, Vec2::splat(ICON))
+            .round_to_pixels(ui.ctx().pixels_per_point());
         let texture = if is_low(bus) {
             &icons.low[icon]
         } else {
@@ -655,19 +759,22 @@ fn paint_buses(
             Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
             Color32::WHITE,
         );
+        let font = bold(pt(layout.bus()));
+        let h = ui.ctx().fonts_mut(|f| f.row_height(&font));
         slanted(
             ui,
-            pos2(p.x - 2.0 + b.shift, p.y - 18.0),
+            number_at(p, b.shift, h),
             &car(bus),
-            bold(pt(layout.font + 3.0)),
-            text_color,
+            font,
+            number_color,
+            Some(edge),
         );
         if is_last(bus) {
             painter.text(
                 pos2(p.x - 18.0 + b.shift + TEXT_MARGIN, p.y + 7.0 + TEXT_MARGIN),
                 Align2::LEFT_TOP,
                 "[막차]",
-                bold(pt(layout.font + 2.0)),
+                bold(pt(layout.bus() - 1.0)),
                 text_color,
             );
         }
@@ -688,7 +795,10 @@ fn paint_buses(
             .fixed_pos(at + vec2(12.0, 12.0))
             .interactable(false)
             .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| ui.label(words));
+                // 줄을 접지 않는다: 올린 말풍선도 고정 말풍선과 같은 모양으로
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.add(egui::Label::new(words).extend());
+                });
             });
     };
     let pinned_bus = pinned.as_ref().and_then(|id| {
@@ -714,13 +824,13 @@ pub fn show(ui: &mut Ui, map: &RouteMap, icons: &Icons, pinned: &mut Option<Stri
     let n = stations.len();
     let view = ui.available_size();
     let map_h = (view.y - TABLE_H).max(CELL_H);
-    let layout = grid(n, view.x, map_h);
+    let layout = fill(grid(n, view.x, map_h), n, map_h);
     let rows = n.div_ceil(layout.per_row).max(1);
     let total_w = PAD_X * 2.0 + f(layout.per_row - 1) * layout.cell_w + 20.0;
     let total_h = if n == 0 {
         200.0
     } else {
-        PAD_Y + f(rows - 1) * layout.cell_h + 60.0
+        layout.top + f(rows - 1) * layout.cell_h + 60.0
     };
     let at = coords(n, &layout);
     let placed = place(stations, &at, &layout, &map.buses);
@@ -733,24 +843,6 @@ pub fn show(ui: &mut Ui, map: &RouteMap, icons: &Icons, pinned: &mut Option<Stri
             let size = vec2(total_w, total_h).max(ui.available_size());
             let (response, painter) = ui.allocate_painter(size, Sense::click());
             let origin = response.rect.min.to_vec2();
-            let info = format!(
-                "[{}] {} | 총 {n}개 정류소 | 노선 총 길이 약 {}km | 현재 운행중인 버스 {}대",
-                type_label(&route.rtype),
-                route.name,
-                if route.length.is_empty() {
-                    "?"
-                } else {
-                    &route.length
-                },
-                map.buses.len(),
-            );
-            painter.text(
-                pos2(total_w / 2.0, 10.0 + TEXT_MARGIN) + origin,
-                Align2::CENTER_TOP,
-                info,
-                bold(pt(11.0)),
-                text_color,
-            );
             if n == 0 {
                 painter.text(
                     pos2(total_w / 2.0, 110.0 + TEXT_MARGIN) + origin,
@@ -767,6 +859,65 @@ pub fn show(ui: &mut Ui, map: &RouteMap, icons: &Icons, pinned: &mut Option<Stri
     arrival_table(ui, map, &placed);
 }
 
+/// 지도 머리 줄 왼쪽 (D076): 노선 색 막대, 큰 노선 이름과 종류 배지, 아래 줄에 굵은 숫자 정보
+pub fn header(ui: &mut Ui, map: &RouteMap) {
+    let route = &map.route;
+    let color = route_color(&route.rtype);
+    let text = ui.visuals().text_color();
+    let weak = ui.visuals().weak_text_color();
+    let (bar, _) = ui.allocate_exact_size(vec2(5.0, 52.0), Sense::hover());
+    ui.painter().rect_filled(bar, 2.5, color);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&route.name).font(bold(pt(16.5))).color(text));
+            badge(ui, type_label(&route.rtype), color);
+        });
+        let mut job = egui::text::LayoutJob::default();
+        let mut add = |s: &str, strong: bool| {
+            let (font, color) = if strong {
+                (bold(pt(13.0)), text)
+            } else {
+                (FontId::proportional(pt(10.0)), weak)
+            };
+            job.append(s, 0.0, egui::TextFormat::simple(font, color));
+        };
+        let length = if route.length.is_empty() {
+            "?"
+        } else {
+            &route.length
+        };
+        add("정류소 ", false);
+        add(&route.stations.len().to_string(), true);
+        add("개   ·   노선 길이 ", false);
+        add(length, true);
+        add(" km   ·   ", false);
+        add(&map.buses.len().to_string(), true);
+        add("대 운행 중", false);
+        ui.label(job);
+    });
+}
+
+fn rgb(c: Color32) -> theme::Rgb {
+    theme::Rgb::new(c.r(), c.g(), c.b())
+}
+
+/// 노선 종류 배지: 노선 색 알약에 흰 굵은 글자. 흰 글자가 4.5:1이 되도록 바탕만 어둡게 한다
+fn badge(ui: &mut Ui, word: &str, color: Color32) {
+    let fill = (0..=10)
+        .map(|k| color.lerp_to_gamma(Color32::BLACK, f(k) / 10.0))
+        .find(|c| theme::ratio(rgb(Color32::WHITE), rgb(*c)) >= 4.5)
+        .unwrap_or(Color32::BLACK);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(word.to_owned(), bold(pt(10.0)), Color32::WHITE);
+    let size = galley.size() + vec2(16.0, 6.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_filled(rect, size.y / 2.0, fill);
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
+}
+
 /// 종점 도착 예정 표 (원본 【4-15】, 글자는 9pt 이상 F11)
 fn arrival_table(ui: &mut Ui, map: &RouteMap, placed: &[Placed]) {
     let cols = arrivals(placed, &map.buses, ui.available_width());
@@ -774,34 +925,30 @@ fn arrival_table(ui: &mut Ui, map: &RouteMap, placed: &[Placed]) {
         if cols.is_empty() {
             return;
         }
-        egui::Grid::new("arrivals")
-            .striped(true)
-            .spacing([0.0, 4.0])
-            .show(ui, |ui| {
-                let cell = |ui: &mut Ui, w: f32, t: RichText| {
-                    ui.add_sized([w, 22.0], egui::Label::new(t));
+        // 머리글 줄(버스 번호)과 남은 시간 줄, 열 사이 선 (D073)
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let widths: Vec<f32> = std::iter::once(160.0)
+            .chain(cols.iter().map(|_| ARRIVAL_W))
+            .collect();
+        let head = std::iter::once(RichText::new("종점 도착 예정 버스 번호").strong())
+            .chain(cols.iter().map(|&i| {
+                let bus = &map.buses[placed[i].index];
+                let name = if is_last(bus) {
+                    format!("{} (막차)", car(bus))
+                } else {
+                    car(bus)
                 };
-                cell(
-                    ui,
-                    160.0,
-                    RichText::new("종점 도착 예정 버스 번호").strong(),
-                );
-                for &i in &cols {
-                    let bus = &map.buses[placed[i].index];
-                    let name = if is_last(bus) {
-                        format!("{} (막차)", car(bus))
-                    } else {
-                        car(bus)
-                    };
-                    cell(ui, 100.0, RichText::new(name).strong());
-                }
-                ui.end_row();
-                cell(ui, 160.0, RichText::new("종점 도착까지 남은 시간").strong());
-                for &i in &cols {
-                    cell(ui, 100.0, RichText::new(remain(map.secs[placed[i].index])));
-                }
-                ui.end_row();
-            });
+                RichText::new(name).strong()
+            }))
+            .collect();
+        crate::app::table_row(ui, 26.0, &widths, head, true, false);
+        let times = std::iter::once(RichText::new("종점 도착까지 남은 시간").strong())
+            .chain(
+                cols.iter()
+                    .map(|&i| RichText::new(remain(map.secs[placed[i].index]))),
+            )
+            .collect();
+        crate::app::table_row(ui, 26.0, &widths, times, false, false);
     });
 }
 
@@ -882,6 +1029,28 @@ mod tests {
         assert!(near(at[14].x, 354.090_9) && near(at[39].x, 225.909_09) && near(at[39].y, 320.0));
     }
 
+    #[test]
+    fn map_fill_uses_spare_height_and_grows_names() {
+        // 1000x600, 40개 → 3행: 원본은 칸 폭(58) 이하로 묶여 70. 이름을 키우니 위 여백을 늘리고
+        // 남는 높이를 3행에 나눈다
+        let g = fill(grid(40, 1000.0, 600.0), 40, 600.0);
+        assert!(g.top > PAD_Y && near(g.cell_h, (600.0 - g.top - 60.0) / 3.0));
+        assert!(g.cell_h > 70.0 && near(g.font, 6.0));
+        // 이름: 위 여백 148.8 → 행 130.4 → min(58·0.5, (130.4-20)·√2/10 ≈ 15.6px) → 11pt
+        assert!(near(g.name, 11.0));
+        // 첫 행에서 가장 높은 이름(출발, 굵게 +1pt, 10글자 폭)도 맨 위 여백 아래
+        assert!(g.top - pt(g.name + 1.0) * 10.0 / SQRT_2 - g.circle_special() >= TOP_GAP);
+        // 원·번호·버스 번호도 커지되 상한
+        assert!(g.circle() > CIRCLE_R && g.circle() <= CIRCLE_R * 1.5);
+        assert!(near(g.number(), NUMBER_MAX) && near(g.bus(), 13.0));
+        // 높이가 모자라면 원본 그대로 (좁은 창)
+        let narrow = grid(40, 420.0, 300.0);
+        assert_eq!(fill(narrow, 40, 300.0), narrow);
+        // 88개(6행)·높이 900: 행 간격이 늘고 이름 글자는 원본 글자와 상한 사이
+        let g = fill(grid(88, 1000.0, 900.0), 88, 900.0);
+        assert!(g.cell_h > 70.0 && g.name >= g.font && g.name <= NAME_MAX);
+    }
+
     /// (항목 순서, x, y, 지난 정류소, 비율, 밀어내기)
     type Expect = (usize, f32, f32, usize, f32, f32);
 
@@ -935,53 +1104,38 @@ mod tests {
     }
 
     #[test]
-    fn map_lines_are_route_color_with_speed_color_on_top() {
+    fn map_lines_put_speed_on_upper_half() {
         let g = grid(40, 1000.0, 600.0);
         let at = coords(40, &g);
         let route = route_color("3");
         // 구간 0(순번 2) 빠름, 구간 1 정보 없음(-1), 구간 14(행 넘김, 순번 16) 느림
         let speeds = HashMap::from([(2, 25.0), (3, -1.0), (16, 5.0)]);
-        let all = lines(&at, &g, Some(19), &speeds, route, false);
-        assert_eq!(all.len(), 39 + 2, "속도 있는 두 구간만 두 겹");
-        // 구간 0: 노선 색 + 바로 위(3px) 초록
+        let all = lines(&at, &g, &speeds, route, false);
+        assert_eq!(all.len(), 39 + 2 * 2, "속도 있는 두 구간만 속도·구분선 띠");
+        // 바탕 띠 39개가 먼저, 모두 같은 노선 색 10px (회차 전후 같음)
+        for l in &all[..39] {
+            assert_eq!((l.color, l.band), (route, [-5.0, 5.0]));
+        }
+        assert_eq!((all[0].from, all[0].to), (at[0], at[1]));
+        // 구간 0(가로): 위쪽 5px 초록, 그 아래 1px 진회색
+        assert_eq!(all[39].normal, vec2(0.0, -1.0));
+        assert_eq!(all[39].band, [0.0, 5.0]);
+        assert_eq!(all[39].color, speed_color(Some(25.0), false).expect("초록"));
+        assert_eq!((all[40].band, all[40].color), ([-1.0, 0.0], DIVIDER));
+        // 구간 14: 짝수 행 끝은 세로로 내려가고, 속도는 바깥쪽(오른쪽)
         assert_eq!(
-            all[0],
-            Line {
-                from: at[0],
-                to: at[1],
-                color: route
-            }
+            (all[41].from, all[41].to),
+            (at[14], pos2(at[14].x, at[15].y))
         );
-        assert_eq!(all[1].color, speed_color(Some(25.0), false).expect("초록"));
-        assert_eq!(
-            (all[1].from, all[1].to),
-            (at[0] - vec2(0.0, LINE), at[1] - vec2(0.0, LINE))
-        );
-        // 구간 1: 노선 색만
-        assert_eq!(
-            all[2],
-            Line {
-                from: at[1],
-                to: at[2],
-                color: route
-            }
-        );
-        // 구간 14: 짝수 행 끝의 세로 구간, 속도 선은 바깥쪽(오른쪽)
-        let i = all.iter().position(|l| l.from == at[14]).expect("구간 14");
-        assert_eq!(all[i].to, pos2(at[14].x, at[15].y));
-        assert_eq!(all[i + 1].from, at[14] + vec2(LINE, 0.0));
-        assert_eq!(
-            all[i + 1].color,
-            speed_color(Some(5.0), false).expect("빨강")
-        );
-        // 회차(19) 이후 노선 선은 어둡게
-        let after = all.iter().find(|l| l.from == at[19]).expect("구간 19");
-        assert_eq!(after.color, darken(route, AFTER_TURN));
-        assert!(
-            all.iter()
-                .filter(|l| l.from == at[18])
-                .all(|l| l.color == route)
-        );
+        assert_eq!(all[41].normal, vec2(1.0, 0.0));
+        assert_eq!(all[41].color, speed_color(Some(5.0), false).expect("빨강"));
+        // 구간 1(정보 없음)은 바탕 띠만
+        assert!(!all[39..].iter().any(|l| l.from == at[1]));
+        // 화면 픽셀에 맞춘 사각형: 가로 구간 바탕 10px, 속도 5px가 중심선 바로 위
+        let base = all[0].rect(Vec2::ZERO, 1.0);
+        let speed = all[39].rect(Vec2::ZERO, 1.0);
+        assert_eq!((base.height(), speed.height()), (10.0, 5.0));
+        assert_eq!((speed.top(), speed.bottom()), (base.top(), base.center().y));
     }
 
     #[test]
@@ -997,25 +1151,57 @@ mod tests {
             assert_eq!(c(-1.0), None);
             assert_eq!(speed_color(None, dark), None);
         }
-        // 원본 darken_color(.., 0.58) 파이썬 기준값
-        for (rgb, dim) in [
-            ("#0068B7", "#003C6A"),
-            ("#53B332", "#30671C"),
-            ("#E60012", "#85000A"),
-            ("#F2B70A", "#8C6A05"),
-            ("#333333", "#1D1D1D"),
-        ] {
-            let c = |hex: &str| Color32::from_hex(hex).expect("색");
-            assert_eq!(darken(c(rgb), AFTER_TURN), c(dim), "{rgb}");
-        }
         assert_eq!(route_color("3"), Color32::from_rgb(0x00, 0x68, 0xB7));
         assert_eq!(route_color("?"), route_color("0"));
     }
 
     #[test]
+    fn map_names_read_well_but_differ_from_bus_numbers() {
+        // 이름(흐린 글자와 본문 글자의 중간)은 배경에서 4.5:1 이상, 버스 번호(본문 글자)와는 밝기가 다르다
+        use crate::theme::{self, Rgb, System};
+        for system in [&System::LIGHT, &System::DARK] {
+            let c = theme::derive(system, false);
+            let rgb = |c: Rgb| Color32::from_rgb(c.r, c.g, c.b);
+            let name = rgb(c.muted).lerp_to_gamma(rgb(c.text), NAME_TONE);
+            let name = Rgb {
+                r: name.r(),
+                g: name.g(),
+                b: name.b(),
+            };
+            let ratio = theme::ratio(name, c.surface);
+            assert!(ratio >= 4.5, "{ratio}");
+            assert!(theme::ratio(name, c.text) >= 1.5, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn map_bus_number_clears_icon() {
+        // 글자 상자 왼쪽 아래는 아이콘 모서리 45° 바깥 NUMBER_GAP에서 세로로만 NUMBER_GAP·√2 내린 자리,
+        // 시프트가 없으면 아래 변이 모서리에 닿기만 하고 아이콘을 덮지 않는다
+        for shift in [0.0, 12.5] {
+            let (p, h) = (pos2(100.0, 200.0), 20.0);
+            let at =
+                number_at(p, shift, h) + Rot2::from_angle(-FRAC_PI_4) * Vec2::splat(TEXT_MARGIN);
+            let corner = at + Vec2::splat(h / SQRT_2);
+            let d = NUMBER_GAP / SQRT_2;
+            let expect = pos2(p.x + shift + ICON / 2.0 + d, p.y - ICON / 2.0 - d + 2.0 * d);
+            assert!(corner.distance(expect) < 1e-3, "{corner:?}");
+            // 글자 상자(왼쪽 변 x - y 이상, 아래 변 x + y 이하) 안에 아이콘 점이 없다
+            for k in 0..=32_u8 {
+                let t = f32::from(k) - 16.0;
+                for q in [pos2(p.x + t, p.y - 16.0), pos2(p.x + 16.0, p.y + t)] {
+                    let inside = q.x - q.y > corner.x - corner.y + 1e-3
+                        && q.x + q.y < corner.x + corner.y - 1e-3;
+                    assert!(!inside, "{q:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn map_icon_follows_screen_scale() {
         assert_eq!(icon_index(1.0), 0);
-        assert_eq!(icon_index(1.25), 0);
+        assert_eq!(icon_index(1.25), 1);
         assert_eq!(icon_index(2.0), 1);
         assert_eq!(images::BUS.len(), 2);
     }
@@ -1028,7 +1214,8 @@ mod tests {
         assert_eq!(remain(3661), "1시간 1분 1초");
         assert_eq!(remain(125), "2분 5초");
         assert_eq!(remain(45), "45초");
-        assert_eq!(short_name("정릉4동주민센터.경국사"), "정릉4동주민센..");
+        assert_eq!(short_name("정릉4동주민센터.경국사"), "정릉4동주민센터...");
+        assert_eq!(short_name("정릉4동주민센터."), "정릉4동주민센터.");
         assert_eq!(short_name("고려대앞"), "고려대앞");
         let mut b = bus("S1", "0");
         for (k, v) in [
@@ -1056,8 +1243,8 @@ mod tests {
         let mut list = buses();
         list[0].insert("islastyn".into(), "1".into());
         let placed = place(&st, &coords(40, &g), &g, &list);
-        // 표 너비 560 → 버스 4칸: 정류소 39, 20, 16 다음 막차(항목 0)
-        let cols = arrivals(&placed, &list, 560.0);
+        // 표 너비 160 + 4칸 → 버스 4칸: 정류소 39, 20, 16 다음 막차(항목 0)
+        let cols = arrivals(&placed, &list, 160.0 + 4.0 * ARRIVAL_W);
         let order: Vec<usize> = cols.iter().map(|&i| placed[i].index).collect();
         assert_eq!(order, [3, 4, 7, 0]);
         let mut tick = RouteMap::new(Route::default());

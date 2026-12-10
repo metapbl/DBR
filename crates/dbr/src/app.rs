@@ -18,9 +18,11 @@ use dbr_core::judge::{CORP_NAME, Event};
 use dbr_core::session::{Command, Session, Settings, Update};
 use eframe::egui::{
     self, Align, CentralPanel, Color32, CornerRadius, FontData, FontDefinitions, FontFamily,
-    FontId, Id, Key, KeyboardShortcut, Layout, MenuBar, Modal, Modifiers, Panel, RichText,
-    ScrollArea, Stroke, TextStyle, ThemePreference, Ui,
+    FontId, Key, KeyboardShortcut, Layout, MenuBar, Modifiers, Panel, RichText, ScrollArea, Stroke,
+    TextStyle, ThemePreference, Ui,
 };
+
+use eframe::egui::emath::GuiRounding as _;
 
 use crate::dialogs::{
     self, IntervalDialog, KeyAction, KeyDialog, Outcome, RulesDialog, ScheduleDialog,
@@ -606,13 +608,13 @@ impl App {
         }
         self.help_dialog(ctx);
         if let Some(text) = &self.notice {
-            let response = Modal::new(Id::unique("notice")).show(ctx, |ui| {
+            let response = dialogs::modal(ctx, "notice").show(ctx, |ui| {
                 ui.set_max_width(420.0);
-                ui.heading("알림");
+                let close = dialogs::title_bar(ui, "알림");
                 ui.label(text);
-                ui.button("확인").clicked()
+                ui.add(dialogs::keyed("확인", "Enter")).clicked() || dialogs::enter(ui) || close
             });
-            if response.inner || response.should_close() {
+            if response.inner || dialogs::cancelled(&response) {
                 self.notice = None;
             }
         }
@@ -856,7 +858,12 @@ impl App {
             ui.menu_button(MENUS[0], |ui| self.record_menu(ui));
             ui.menu_button(MENUS[1], |ui| self.settings_menu(ui));
             ui.add_enabled_ui(self.ready && !self.recording(), |ui| {
-                ui.menu_button(MENUS[2], |ui| self.route_menu(ui));
+                // 체크해도 메뉴가 닫히지 않는다: 여러 노선을 한 번에 고른다 (원본 _StayOpenMenu)
+                let stay = egui::containers::menu::MenuConfig::new()
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                egui::containers::menu::MenuButton::new(MENUS[2])
+                    .config(stay)
+                    .ui(ui, |ui| self.route_menu(ui));
             });
             ui.menu_button(MENUS[3], |ui| {
                 if ui.button(MENU_HELP[0]).clicked() {
@@ -876,7 +883,24 @@ impl App {
     }
 
     /// 체크한 노선 탭: 누르면 그 노선 지도 (원본 [노선도 선택] 메뉴 대신, D067)
+    /// 노선 탭: 머리 줄 남은 폭에 들어가면 오른쪽 끝에 붙이고, 넘치면 왼쪽부터 여러 줄로 접는다
     fn map_tabs(&mut self, ui: &mut Ui) {
+        let font = TextStyle::Button.resolve(ui.style());
+        let pad = ui.spacing().button_padding.x * 2.0 + ui.spacing().icon_spacing + TAB_DOT;
+        let gap = ui.spacing().item_spacing.x;
+        let total: f32 = ui.fonts_mut(|f| {
+            self.config
+                .selected
+                .iter()
+                .map(|(_, name)| {
+                    let w = f.layout_no_wrap(name.clone(), font.clone(), Color32::WHITE);
+                    w.size().x + pad + gap
+                })
+                .sum()
+        });
+        if total <= ui.available_width() {
+            ui.add_space(ui.available_width() - total);
+        }
         ui.horizontal_wrapped(|ui| {
             for (_, name) in &self.config.selected {
                 let on = self.map_route.as_ref() == Some(name);
@@ -897,7 +921,6 @@ impl App {
                 }
             }
         });
-        ui.separator();
     }
 
     fn record_menu(&mut self, ui: &mut Ui) {
@@ -958,11 +981,19 @@ impl App {
                 self.rules_dialog = Some(RulesDialog::new(&names, &self.config.rules));
             }
         }
+        // 테마는 위 설정들과 같은 묶음 (D075)
+        ui.menu_button(MENU_SETTINGS[5], |ui| {
+            for (label, theme) in MENU_THEME {
+                if tick(ui, self.config.theme == theme, label, true).clicked() {
+                    self.config.theme = theme;
+                    ui.ctx().set_theme(theme_preference(theme));
+                    self.save_config();
+                }
+            }
+        });
         ui.separator();
-        if ui
-            .checkbox(&mut self.config.source_sheet, MENU_SETTINGS[3])
-            .changed()
-        {
+        if tick(ui, self.config.source_sheet, MENU_SETTINGS[3], false).clicked() {
+            self.config.source_sheet = !self.config.source_sheet;
             let on = self.config.source_sheet;
             self.send(Command::SetSourceSheet(on));
             self.save_config();
@@ -970,38 +1001,27 @@ impl App {
             self.note(&format!("⚙ 엑셀 출처 표시 시트 추가: {state}"));
         }
         // 원본: 인증키가 없으면 켤 수 없다
-        let mut autostart = self.config.autostart && self.has_key();
-        if ui
-            .add_enabled(
-                self.has_key(),
-                egui::Checkbox::new(&mut autostart, MENU_SETTINGS[4]),
-            )
-            .changed()
-        {
+        let autostart = self.config.autostart && self.has_key();
+        let has_key = self.has_key();
+        let toggled = ui
+            .add_enabled_ui(has_key, |ui| tick(ui, autostart, MENU_SETTINGS[4], false))
+            .inner
+            .clicked();
+        if toggled {
+            let autostart = !autostart;
             self.config.autostart = autostart;
             self.save_config();
             let state = if autostart { "켜짐" } else { "꺼짐" };
             self.note(&format!("⚙ 실행 시 자동 기록 시작(다음 실행부터): {state}"));
         }
-        ui.separator();
-        ui.menu_button(MENU_SETTINGS[5], |ui| {
-            for (label, theme) in MENU_THEME {
-                if ui.radio(self.config.theme == theme, label).clicked() {
-                    self.config.theme = theme;
-                    ui.ctx().set_theme(theme_preference(theme));
-                    self.save_config();
-                }
-            }
-        });
     }
 
     fn route_menu(&mut self, ui: &mut Ui) {
-        // 체크해도 메뉴가 닫히지 않는다 (원본 _StayOpenMenu)
         let list = self.route_list.clone();
         for (id, name) in &list {
-            let mut checked = self.config.selected.iter().any(|(i, _)| i == id);
-            if ui.checkbox(&mut checked, name.as_str()).changed() {
-                self.check_route(id, name, checked);
+            let checked = self.config.selected.iter().any(|(i, _)| i == id);
+            if tick(ui, checked, name, false).clicked() {
+                self.check_route(id, name, !checked);
             }
         }
     }
@@ -1070,27 +1090,164 @@ impl App {
     }
 }
 
-fn record_table(ui: &mut Ui, id: &str, title: &str, rows: &[Row]) {
-    ui.label(RichText::new(format!("  {title}  ")).strong());
-    let row_h = ui.text_style_height(&TextStyle::Body) + 2.0;
-    let cells = |ui: &mut Ui, texts: [&str; 4]| {
-        ui.horizontal(|ui| {
-            for (text, width) in texts.into_iter().zip([145.0, 80.0, 95.0]) {
-                ui.add_sized([width, row_h], egui::Label::new(text).truncate());
-            }
-            ui.add(egui::Label::new(texts[3]).truncate());
-        });
+/// 표 한 줄 (D073): 머리글은 바탕색·아래 선, 몸통은 `stripe`면 바탕색. 열 사이에 얇은 선.
+/// 칸은 `widths` 폭 그대로(넘는 글자는 잘림) 가운데 맞춤, `widths`보다 많은 칸은 남은 폭에 왼쪽 맞춤
+pub fn table_row(
+    ui: &mut Ui,
+    h: f32,
+    widths: &[f32],
+    texts: Vec<RichText>,
+    header: bool,
+    stripe: bool,
+) {
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::hover());
+    let painter = ui.painter();
+    let line = ui.visuals().widgets.noninteractive.bg_stroke;
+    if header || stripe {
+        painter.rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
+    }
+    let color = ui.visuals().text_color();
+    let last = texts.len().saturating_sub(1);
+    let mut x = rect.left();
+    for (i, text) in texts.into_iter().enumerate() {
+        let fixed = widths.get(i).copied();
+        let w = fixed.unwrap_or(rect.right() - x).max(0.0);
+        let cell = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(w, h));
+        let galley = egui::WidgetText::from(text).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            (w - 8.0).max(0.0),
+            egui::FontSelection::Default,
+        );
+        let at = if fixed.is_some() {
+            cell.center() - galley.size() / 2.0
+        } else {
+            egui::pos2(cell.left() + 4.0, cell.center().y - galley.size().y / 2.0)
+        };
+        painter.galley(at, galley, color);
+        x += w;
+        if i < last {
+            painter.vline(x, rect.y_range(), line);
+        }
+    }
+    if header {
+        painter.hline(rect.x_range(), rect.bottom(), line);
+    }
+}
+
+/// Windows 11식 체크 상자(`round`면 라디오 단추): 꺼지면 흐린 테두리, 켜지면 강조색 채움에 흰 표시 (D075).
+/// egui 메뉴는 상자 테두리를 지워 꺼진 상자가 안 보이므로 직접 그린다. 누르면 `clicked()`
+pub fn tick(ui: &mut Ui, on: bool, text: &str, round: bool) -> egui::Response {
+    let box_w = ui.spacing().icon_width;
+    let gap = ui.spacing().icon_spacing;
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        TextStyle::Button,
+    );
+    let h = galley.size().y.max(ui.spacing().interact_size.y);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(box_w + gap + galley.size().x, h),
+        egui::Sense::click(),
+    );
+    let role = if round {
+        egui::Role::RadioButton
+    } else {
+        egui::Role::CheckBox
     };
-    cells(ui, ["시각", "노선", "차량번호", "상태"]);
-    ScrollArea::vertical()
-        .id_salt(id)
-        .auto_shrink(false)
-        .stick_to_bottom(true)
-        .show_rows(ui, row_h, rows.len(), |ui, range| {
-            for r in &rows[range] {
-                cells(ui, [&r.time, &r.route, &r.car, &r.status]);
-            }
-        });
+    response.widget_info(|| egui::WidgetInfo::selected(role, ui.is_enabled(), on, text));
+    let visuals = ui.visuals();
+    let c = theme::derive(
+        if visuals.dark_mode {
+            &System::DARK
+        } else {
+            &System::LIGHT
+        },
+        false,
+    );
+    let rgb = |c: theme::Rgb| Color32::from_rgb(c.r, c.g, c.b);
+    let dim = |color: Color32| {
+        if ui.is_enabled() {
+            color
+        } else {
+            color.gamma_multiply(0.45)
+        }
+    };
+    let icon = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + box_w / 2.0, rect.center().y),
+        egui::Vec2::splat(box_w),
+    )
+    .round_to_pixels(ui.pixels_per_point());
+    let painter = ui.painter();
+    let border = if response.hovered() {
+        visuals.text_color()
+    } else {
+        rgb(c.muted)
+    };
+    match (round, on) {
+        (false, false) => {
+            painter.rect_stroke(
+                icon,
+                3.0,
+                Stroke::new(1.0, dim(border)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        (false, true) => {
+            painter.rect_filled(icon, 3.0, dim(rgb(c.accent)));
+            let at = |x: f32, y: f32| icon.min + egui::vec2(x, y) * box_w;
+            let mark = [at(0.22, 0.52), at(0.42, 0.71), at(0.78, 0.3)];
+            painter.line(mark.to_vec(), Stroke::new(1.8, dim(rgb(c.on_accent))));
+        }
+        (true, false) => {
+            painter.circle_stroke(
+                icon.center(),
+                box_w / 2.0 - 0.5,
+                Stroke::new(1.0, dim(border)),
+            );
+        }
+        (true, true) => {
+            painter.circle_filled(icon.center(), box_w / 2.0, dim(rgb(c.accent)));
+            painter.circle_filled(icon.center(), box_w / 5.0, dim(rgb(c.on_accent)));
+        }
+    }
+    let text_color = if ui.is_enabled() {
+        visuals.text_color()
+    } else {
+        visuals.weak_text_color()
+    };
+    let at = egui::pos2(
+        rect.left() + box_w + gap,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    painter.galley(at, galley, text_color);
+    response
+}
+
+/// 기록 표: 굵은 제목, 머리글 줄, 줄무늬 행. 글자는 가장 작은 크기 (D073)
+fn record_table(ui: &mut Ui, id: &str, title: &str, rows: &[Row]) {
+    ui.strong(title);
+    ui.scope(|ui| {
+        ui.style_mut().override_text_style = Some(TextStyle::Small);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let row_h = ui.text_style_height(&TextStyle::Small) + 6.0;
+        let widths = [130.0, 72.0, 86.0];
+        let head = ["시각", "노선", "차량번호", "상태"].map(|t| RichText::new(t).strong());
+        table_row(ui, row_h, &widths, head.to_vec(), true, false);
+        ScrollArea::vertical()
+            .id_salt(id)
+            .auto_shrink(false)
+            .stick_to_bottom(true)
+            .show_rows(ui, row_h, rows.len(), |ui, range| {
+                for i in range {
+                    let r = &rows[i];
+                    let texts = [&r.time, &r.route, &r.car, &r.status].map(RichText::new);
+                    table_row(ui, row_h, &widths, texts.to_vec(), false, i % 2 == 1);
+                }
+            });
+    });
 }
 
 impl eframe::App for App {
@@ -1120,7 +1277,11 @@ impl eframe::App for App {
         {
             self.open(&path, true);
         }
-        Panel::top("menu").show(ui, |ui| self.menus(ui));
+        // 메뉴바는 한 단계 올린 바탕으로 본문과 가른다 (D073)
+        let menu_frame = egui::Frame::side_top_panel(ui.style()).fill(ui.visuals().faint_bg_color);
+        Panel::top("menu")
+            .frame(menu_frame)
+            .show(ui, |ui| self.menus(ui));
         let log = Panel::bottom(if self.log_open { "log" } else { "log_folded" })
             .resizable(self.log_open)
             .default_size(154.0);
@@ -1145,7 +1306,15 @@ impl eframe::App for App {
                 .request_repaint_after(Duration::from_secs(1).saturating_sub(self.tick.elapsed()));
         }
         CentralPanel::default().show(ui, |ui| {
-            self.map_tabs(ui);
+            // 머리 줄: 왼쪽 노선 제목, 오른쪽 노선 탭 (D076)
+            ui.horizontal(|ui| {
+                let shown = self.map_route.as_ref().and_then(|n| self.maps.get(n));
+                if let Some(route) = shown {
+                    map::header(ui, route);
+                }
+                self.map_tabs(ui);
+            });
+            ui.separator();
             let Some(name) = &self.map_route else {
                 return;
             };
@@ -1218,6 +1387,8 @@ fn arche_visuals(theme: egui::Theme) -> egui::Visuals {
 fn arche_sizes(style: &mut egui::Style) {
     let (x, y) = (dip(theme::INPUT_PADDING_X), dip(theme::INPUT_PADDING_Y));
     style.spacing.button_padding = egui::vec2(x.into(), y.into());
+    // 스크롤 영역 위아래 흐림(그라데이션)을 쓰지 않는다 (D073)
+    style.spacing.scroll.fade.strength = 0.0;
 }
 
 /// theme.rs 크기 상수(작은 양수)를 egui 값으로

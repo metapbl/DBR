@@ -7,7 +7,8 @@ use std::time::Duration;
 use chrono::{Local, NaiveDate, NaiveDateTime};
 use dbr_core::api::{BASE_URL, Endpoint};
 use eframe::egui::{
-    self, Align, Align2, Button, DragValue, Grid, Id, Key, Layout, Modal, TextEdit, TextStyle, Ui,
+    self, Align, Align2, Button, DragValue, Grid, Id, Key, Layout, Modal, ModalResponse, Rect,
+    Sense, TextEdit, TextStyle, Ui, Vec2,
 };
 
 use crate::keys::{Keys, valid_key};
@@ -82,15 +83,21 @@ impl KeyDialog {
     pub fn show(&mut self, ctx: &egui::Context) -> KeyAction {
         let mut action = KeyAction::None;
         let busy = matches!(self.status, Status::Checking | Status::Saving);
-        let response = Modal::new(Id::unique("key_dialog")).show(ctx, |ui| {
+        let response = modal(ctx, "key_dialog").show(ctx, |ui| {
             ui.set_width(560.0);
-            ui.horizontal(|ui| {
-                ui.heading("인증키 입력");
+            let row = ui.horizontal(|ui| {
+                heading(ui, "인증키 입력");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if close_button(ui) {
+                        action = KeyAction::Close;
+                    }
                     ui.toggle_value(&mut self.show_keys, "보기");
-                });
+                })
+                .response
+                .rect
             });
-            ui.add_space(4.0);
+            drag_to_move(ui, row.response.rect, row.inner);
+            ui.separator();
             let hide = !self.show_keys;
             for (label, text) in [
                 ("메인 인증키 (64자리, 필수)", &mut self.main),
@@ -116,22 +123,26 @@ impl KeyDialog {
                     self.confirm_delete = true;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("취소").clicked() {
+                    if ui.add(keyed("취소", "Esc")).clicked() {
                         action = KeyAction::Close;
                     }
                     let ready = !busy && valid_key(&self.main, &self.back);
-                    if ui.add_enabled(ready, Button::new("입력")).clicked() {
+                    let typed = ready && !self.confirm_delete && enter(ui);
+                    if ui.add_enabled(ready, keyed("입력", "Enter")).clicked() || typed {
                         self.status = Status::Checking;
                         action = KeyAction::Check;
                     }
                 });
             });
         });
-        if response.should_close() && !self.confirm_delete {
+        if cancelled(&response) && !self.confirm_delete {
             action = KeyAction::Close;
         }
         if self.confirm_delete {
-            let confirm = Modal::new(Id::unique("key_delete")).show(ctx, |ui| {
+            let confirm = modal(ctx, "key_delete").show(ctx, |ui| {
+                if title_bar(ui, "인증키 삭제") {
+                    self.confirm_delete = false;
+                }
                 ui.label("OS 보관소에 저장된 인증키를 삭제할까요?");
                 ui.label("삭제하면 인증키를 다시 입력할 때까지 기록을 시작할 수 없습니다.");
                 ui.horizontal(|ui| {
@@ -140,12 +151,13 @@ impl KeyDialog {
                         self.status = Status::Saving;
                         action = KeyAction::Delete;
                     }
-                    if ui.button("취소").clicked() {
+                    // 되돌릴 수 없는 [삭제]에는 Enter를 주지 않는다 (D074)
+                    if ui.add(keyed("취소", "Esc")).clicked() {
                         self.confirm_delete = false;
                     }
                 });
             });
-            if confirm.should_close() {
+            if cancelled(&confirm) {
                 self.confirm_delete = false;
             }
         }
@@ -213,14 +225,84 @@ fn error_line(ui: &mut Ui, error: Option<&str>) {
     }
 }
 
-/// [확인]·[취소] 같은 두 단추 줄. 누른 쪽: `Some(true)` 앞 단추
+/// 대화상자 틀: 가운데에서 제목 줄을 끈 만큼 옮겨 연다 (D072).
+/// Modal은 바깥 판까지 한 덩어리라 egui의 창 옮기기를 쓸 수 없어, 옮긴 양을 따로 둔다.
+pub fn modal(ctx: &egui::Context, name: &str) -> Modal {
+    let id = Id::unique(name);
+    let offset = ctx.data(|d| d.get_temp::<Vec2>(offset_key(id)).unwrap_or_default());
+    Modal::new(id).area(Modal::default_area(id).anchor(Align2::CENTER_CENTER, offset))
+}
+
+/// 창이 옮겨진 양을 두는 곳 (창의 층 ID 기준)
+fn offset_key(id: Id) -> Id {
+    id.with("offset")
+}
+
+/// 제목 줄 `row`에서 단추 자리 `buttons` 왼쪽을 끌면 창을 옮긴다 (단추 위는 덮지 않는다)
+fn drag_to_move(ui: &Ui, row: Rect, buttons: Rect) {
+    let key = offset_key(ui.layer_id().id);
+    let mut row = row;
+    row.max.x = buttons.min.x;
+    let drag = ui.interact(row, key, Sense::drag());
+    if drag.dragged() {
+        let delta = drag.drag_delta();
+        ui.ctx()
+            .data_mut(|d| *d.get_temp_mut_or_default::<Vec2>(key) += delta);
+    }
+}
+
+/// 제목 줄 오른쪽 끝의 닫기 단추. 누르면 `true`
+fn close_button(ui: &mut Ui) -> bool {
+    ui.button("×").on_hover_text("닫기 (Esc)").clicked()
+}
+
+/// 단추 글자 뒤에 그 단추를 누르는 키 이름을 흐리게 붙인다 (D074)
+pub fn keyed(text: &str, key: &str) -> Button<'static> {
+    Button::new((
+        egui::RichText::new(text),
+        egui::RichText::new(key).small().weak(),
+    ))
+}
+
+/// 이번 화면에서 Enter를 눌렀는지
+pub fn enter(ui: &Ui) -> bool {
+    ui.input(|i| i.key_pressed(Key::Enter))
+}
+
+/// 제목 글자. 끌면 창이 옮겨지게 글자 선택을 끈다
+fn heading(ui: &mut Ui, title: &str) {
+    ui.add(egui::Label::new(egui::RichText::new(title).heading()).selectable(false));
+}
+
+/// 제목 줄: 제목과 오른쪽 끝 닫기 단추. 닫기를 누르면 `true`
+pub fn title_bar(ui: &mut Ui, title: &str) -> bool {
+    let mut close = false;
+    let row = ui.horizontal(|ui| {
+        heading(ui, title);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            close = close_button(ui);
+        })
+        .response
+        .rect
+    });
+    drag_to_move(ui, row.response.rect, row.inner);
+    ui.separator();
+    close
+}
+
+/// 입력·확인 창은 바깥을 눌러도 닫지 않는다. Esc만 취소
+pub fn cancelled<T>(response: &ModalResponse<T>) -> bool {
+    !response.backdrop_response.clicked() && response.should_close()
+}
+
+/// [확인 Enter]·[취소 Esc] 같은 두 단추 줄. 누른 쪽: `Some(true)` 앞 단추 (Esc는 `cancelled`가 받는다)
 fn ok_cancel(ui: &mut Ui, ok: &str, cancel: &str) -> Option<bool> {
     let mut pressed = None;
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        if ui.button(cancel).clicked() {
+        if ui.add(keyed(cancel, "Esc")).clicked() {
             pressed = Some(false);
         }
-        if ui.button(ok).clicked() {
+        if ui.add(keyed(ok, "Enter")).clicked() || enter(ui) {
             pressed = Some(true);
         }
     });
@@ -246,16 +328,15 @@ impl IntervalDialog {
 
     pub fn show(&mut self, ctx: &egui::Context) -> Outcome<u64> {
         let mut pressed = None;
-        let response = Modal::new(Id::unique("interval_dialog")).show(ctx, |ui| {
+        let response = modal(ctx, "interval_dialog").show(ctx, |ui| {
             ui.set_width(300.0);
-            ui.heading("갱신주기 설정");
+            if title_bar(ui, "갱신주기 설정") {
+                pressed = Some(false);
+            }
             ui.label("갱신주기(초)를 입력하세요 (10초 이상):");
             let edit = ui.add(TextEdit::singleline(&mut self.text).align(Align2::CENTER_CENTER));
             if std::mem::take(&mut self.focus) {
                 edit.request_focus();
-            }
-            if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                pressed = Some(true);
             }
             error_line(ui, self.error);
             pressed = ok_cancel(ui, "확인", "취소").or(pressed);
@@ -270,7 +351,7 @@ impl IntervalDialog {
                 }
             },
             Some(false) => Outcome::Close,
-            None if response.should_close() => Outcome::Close,
+            None if cancelled(&response) => Outcome::Close,
             None => Outcome::Open,
         }
     }
@@ -308,9 +389,11 @@ impl ScheduleDialog {
             ("예약 기록 중지", "중지")
         };
         let mut pressed = None;
-        let response = Modal::new(Id::unique("schedule_dialog")).show(ctx, |ui| {
+        let response = modal(ctx, "schedule_dialog").show(ctx, |ui| {
             ui.set_width(340.0);
-            ui.heading(title);
+            if title_bar(ui, title) {
+                pressed = Some(false);
+            }
             ui.label(format!("현재 시각: {}", now.format("%Y-%m-%d %H:%M:%S")));
             ui.label(format!("기록을 {what}할 시각을 입력하세요:"));
             ui.horizontal(|ui| {
@@ -330,7 +413,7 @@ impl ScheduleDialog {
                 }
             });
             error_line(ui, self.error);
-            pressed = ok_cancel(ui, "확인", "취소");
+            pressed = ok_cancel(ui, "확인", "취소").or(pressed);
         });
         match pressed {
             Some(true) => match check_schedule(&self.fields, Local::now().naive_local()) {
@@ -341,7 +424,7 @@ impl ScheduleDialog {
                 }
             },
             Some(false) => Outcome::Close,
-            None if response.should_close() => Outcome::Close,
+            None if cancelled(&response) => Outcome::Close,
             None => Outcome::Open,
         }
     }
@@ -371,9 +454,11 @@ impl RulesDialog {
 
     pub fn show(&mut self, ctx: &egui::Context) -> Outcome<Vec<(String, usize, usize)>> {
         let mut pressed = None;
-        let response = Modal::new(Id::unique("rules_dialog")).show(ctx, |ui| {
+        let response = modal(ctx, "rules_dialog").show(ctx, |ui| {
             ui.set_width(480.0);
-            ui.heading("운행 횟수 · 교대 설정");
+            if title_bar(ui, "운행 횟수 · 교대 설정") {
+                pressed = Some(false);
+            }
             ui.label("노선마다 하루 운행 횟수와 교대 시점(몇 회 운행 후 교대)을 입력하세요.");
             ui.label("모르면 '없음'으로 두세요. 그 노선은 불법 판정을 하지 않습니다.");
             ui.add_space(4.0);
@@ -401,7 +486,7 @@ impl RulesDialog {
                     }
                 });
             error_line(ui, self.error.as_deref());
-            pressed = ok_cancel(ui, "확인", "취소");
+            pressed = ok_cancel(ui, "확인", "취소").or(pressed);
         });
         match pressed {
             Some(true) => match check_rules(&self.rows) {
@@ -412,7 +497,7 @@ impl RulesDialog {
                 }
             },
             Some(false) => Outcome::Close,
-            None if response.should_close() => Outcome::Close,
+            None if cancelled(&response) => Outcome::Close,
             None => Outcome::Open,
         }
     }
@@ -421,14 +506,16 @@ impl RulesDialog {
 /// 예·아니오 확인 창 (원본 `QMessageBox.question`, 기본은 아니오). `Some(true)`: 예
 pub fn confirm(ctx: &egui::Context, title: &str, text: &str) -> Option<bool> {
     let mut answer = None;
-    let response = Modal::new(Id::unique("confirm")).show(ctx, |ui| {
+    let response = modal(ctx, "confirm").show(ctx, |ui| {
         ui.set_max_width(420.0);
-        ui.heading(title);
+        if title_bar(ui, title) {
+            answer = Some(false);
+        }
         ui.label(text);
         ui.add_space(4.0);
-        answer = ok_cancel(ui, "예", "아니오");
+        answer = ok_cancel(ui, "예", "아니오").or(answer);
     });
-    answer.or_else(|| response.should_close().then_some(false))
+    answer.or_else(|| cancelled(&response).then_some(false))
 }
 
 /// 정보 창 글의 한 조각: 글자 또는 링크(보이는 글자, 주소)
@@ -442,7 +529,7 @@ use Span::{Link, Text};
 /// 메뉴바 오른쪽 정보 줄 (원본 `_make_info_html`)
 pub const CORNER: [Span; 4] = [
     Text("● 만든이 : 박 국 환 ( "),
-    Link("ggoyong2@naver.com", "mailto:ggoyong2@naver.com"),
+    Link("ggoyong2@gmail.com", "mailto:ggoyong2@gmail.com"),
     Text(" )     ● 데이터 출처 : 공공데이터포털 Open API ( "),
     Link("https://www.data.go.kr", "https://www.data.go.kr"),
 ];
@@ -576,20 +663,28 @@ pub fn program_info(
     open: &mut bool,
 ) -> bool {
     let mut licenses = false;
-    let response = Modal::new(Id::unique("program_info")).show(ctx, |ui| {
+    let response = modal(ctx, "program_info").show(ctx, |ui| {
         ui.set_width(660.0);
+        let title = format!(
+            "대진여객 버스 운행기록 수집 프로그램 v{}",
+            env!("CARGO_PKG_VERSION")
+        );
+        if title_bar(ui, &title) {
+            *open = false;
+        }
+        // 가운데 고정 창은 아래 남은 높이만 받아 줄어드므로 최소 높이도 같이 준다
+        let height = ctx.content_rect().height() * 0.75;
         egui::ScrollArea::vertical()
-            .max_height(ctx.content_rect().height() * 0.75)
+            .max_height(height)
+            .min_scrolled_height(height)
             .show(ui, |ui| {
-                ui.heading(format!(
-                    "대진여객 버스 운행기록 수집 프로그램 v{}",
-                    env!("CARGO_PKG_VERSION")
-                ));
+                // 본문은 가장 작은 글자(9pt)로 해 스크롤 없이 보이게 한다
+                ui.style_mut().override_text_style = Some(TextStyle::Small);
                 spans(
                     ui,
                     &[
                         Text("Copyright © 2026 박국환 ("),
-                        Link("ggoyong2@naver.com", "mailto:ggoyong2@naver.com"),
+                        Link("ggoyong2@gmail.com", "mailto:ggoyong2@gmail.com"),
                         Text(")"),
                     ],
                 );
@@ -605,7 +700,7 @@ pub fn program_info(
                 );
                 ui.label("이 프로그램은 MIT 라이선스로 배포됩니다.");
                 for (title, items) in &INFO {
-                    ui.add_space(18.0);
+                    ui.add_space(10.0);
                     ui.strong(*title);
                     for item in *items {
                         // "  · "로 시작하는 줄은 앞 항목에 딸린 줄 (원본 `<br>&nbsp;&nbsp;·`)
@@ -630,7 +725,7 @@ pub fn program_info(
                 licenses = true;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("닫기").clicked() {
+                if ui.add(keyed("닫기", "Esc")).clicked() {
                     *open = false;
                 }
             });
@@ -667,9 +762,11 @@ pub fn count(n: u32) -> String {
 /// API 현황 창. `stats`: 작업 스레드 답을 기다리는 중이면 `None`. 닫으면 `false`
 pub fn api_status(ctx: &egui::Context, stats: Option<&([u32; 5], [u32; 5])>) -> bool {
     let mut open = true;
-    let response = Modal::new(Id::unique("api_status")).show(ctx, |ui| {
+    let response = modal(ctx, "api_status").show(ctx, |ui| {
         ui.set_width(750.0);
-        ui.heading("API 현황");
+        if title_bar(ui, "API 현황") {
+            open = false;
+        }
         match stats {
             None => {
                 ui.weak("불러오는 중...");
@@ -695,7 +792,7 @@ pub fn api_status(ctx: &egui::Context, stats: Option<&([u32; 5], [u32; 5])>) -> 
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("닫기").clicked() {
+            if ui.add(keyed("닫기", "Esc")).clicked() {
                 open = false;
             }
         });
@@ -706,8 +803,10 @@ pub fn api_status(ctx: &egui::Context, stats: Option<&([u32; 5], [u32; 5])>) -> 
 /// 단축키 창 (F11). (단축키, 하는 일). 닫으면 `false`
 pub fn shortcuts(ctx: &egui::Context, keys: &[(String, &str)]) -> bool {
     let mut open = true;
-    let response = Modal::new(Id::unique("shortcuts")).show(ctx, |ui| {
-        ui.heading("단축키");
+    let response = modal(ctx, "shortcuts").show(ctx, |ui| {
+        if title_bar(ui, "단축키") {
+            open = false;
+        }
         Grid::new("shortcut_grid")
             .num_columns(2)
             .spacing([24.0, 6.0])
@@ -719,7 +818,7 @@ pub fn shortcuts(ctx: &egui::Context, keys: &[(String, &str)]) -> bool {
                 }
             });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("닫기").clicked() {
+            if ui.add(keyed("닫기", "Esc")).clicked() {
                 open = false;
             }
         });
