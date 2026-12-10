@@ -26,11 +26,33 @@ const CIRCLE_R_SPECIAL: f32 = 13.0;
 const TEXT_X_OFFSET: f32 = -1.0;
 const FONT_CAP: f32 = 150.0;
 const MIN_MAP_WIDTH: f32 = 600.0;
-/// 선 (D073): 노선 색 10px 위쪽(세로 구간은 바깥쪽) 5px에 속도 색, 그 안쪽 1px 진회색 구분선
+/// 선 (D073, D080): 노선 색 10px 위쪽(세로 구간은 바깥쪽) 4px에 속도 색, 그 안쪽 2px 바탕색 틈
 const ROUTE_W: f32 = 10.0;
-const SPEED_W: f32 = 5.0;
-const DIVIDER_W: f32 = 1.0;
-const DIVIDER: Color32 = Color32::from_rgb(0x40, 0x40, 0x40);
+const SPEED_W: f32 = 4.0;
+const GAP_W: f32 = 2.0;
+
+/// 노선 종류 색 (원본 【2-6】). 광역·간선·지선·순환은 라이트·다크 바탕 모두 3:1 이상인 차분한 색 (D080)
+const EXPRESS: Color32 = Color32::from_rgb(0xC0, 0x53, 0x49); // 광역
+const TRUNK: Color32 = Color32::from_rgb(0x3A, 0x7A, 0xBB); // 간선
+const BRANCH: Color32 = Color32::from_rgb(0x40, 0x91, 0x50); // 지선
+const CIRCULAR: Color32 = Color32::from_rgb(0xA9, 0x83, 0x1E); // 순환
+const AIRPORT: Color32 = Color32::from_rgb(0xC8, 0xA0, 0x00); // 공항
+const VILLAGE: Color32 = Color32::from_rgb(0x6D, 0xBF, 0x67); // 마을
+const SUBURB: Color32 = Color32::from_rgb(0x20, 0xB2, 0xAA); // 경기·인천
+const RETIRED: Color32 = Color32::from_rgb(0x88, 0x88, 0x88); // 폐지
+const OTHER: Color32 = Color32::from_rgb(0x33, 0x33, 0x33); // 공용·기타
+
+/// 구간 속도 색 [10 km/h 미만, 20 미만, 20 이상] (D050)
+const SPEED_LIGHT: [Color32; 3] = [
+    Color32::from_rgb(0xD7, 0x26, 0x3D),
+    Color32::from_rgb(0xC7, 0x77, 0x00),
+    Color32::from_rgb(0x1A, 0x8F, 0x3C),
+];
+const SPEED_DARK: [Color32; 3] = [
+    Color32::from_rgb(0xFF, 0x5C, 0x5C),
+    Color32::from_rgb(0xFF, 0xD2, 0x3F),
+    Color32::from_rgb(0x3D, 0xDC, 0x84),
+];
 /// 정류소 번호 원 테두리 (원본 2px)
 const STATION_STROKE: f32 = 3.0;
 /// 행을 넘는 세로 선과 ↓ 사이 (원본은 선 위에 겹침)
@@ -87,18 +109,18 @@ fn type_label(rtype: &str) -> &'static str {
     }
 }
 
-/// 노선 색 (원본 【2-6】, 간선·지선·순환·광역은 D050 값)
+/// 노선 색 (원본 【2-6】 노선 종류 코드, 색은 D080)
 pub fn route_color(rtype: &str) -> Color32 {
     match rtype {
-        "1" => Color32::from_rgb(0xC8, 0xA0, 0x00),
-        "2" => Color32::from_rgb(0x6D, 0xBF, 0x67),
-        "3" => Color32::from_rgb(0x00, 0x68, 0xB7),
-        "4" => Color32::from_rgb(0x53, 0xB3, 0x32),
-        "5" => Color32::from_rgb(0xF2, 0xB7, 0x0A),
-        "6" => Color32::from_rgb(0xE6, 0x00, 0x12),
-        "7" | "8" => Color32::from_rgb(0x20, 0xB2, 0xAA),
-        "9" => Color32::from_rgb(0x88, 0x88, 0x88),
-        _ => Color32::from_rgb(0x33, 0x33, 0x33),
+        "1" => AIRPORT,
+        "2" => VILLAGE,
+        "3" => TRUNK,
+        "4" => BRANCH,
+        "5" => CIRCULAR,
+        "6" => EXPRESS,
+        "7" | "8" => SUBURB,
+        "9" => RETIRED,
+        _ => OTHER,
     }
 }
 
@@ -106,19 +128,7 @@ pub fn route_color(rtype: &str) -> Color32 {
 /// 속도가 없으면(음수) `None`
 pub fn speed_color(speed: Option<f64>, dark: bool) -> Option<Color32> {
     let speed = speed.filter(|s| *s >= 0.0)?;
-    let [red, yellow, green] = if dark {
-        [
-            Color32::from_rgb(0xFF, 0x5C, 0x5C),
-            Color32::from_rgb(0xFF, 0xD2, 0x3F),
-            Color32::from_rgb(0x3D, 0xDC, 0x84),
-        ]
-    } else {
-        [
-            Color32::from_rgb(0xD7, 0x26, 0x3D),
-            Color32::from_rgb(0xC7, 0x77, 0x00),
-            Color32::from_rgb(0x1A, 0x8F, 0x3C),
-        ]
-    };
+    let [red, yellow, green] = if dark { SPEED_DARK } else { SPEED_LIGHT };
     Some(if speed < 10.0 {
         red
     } else if speed < 20.0 {
@@ -272,8 +282,8 @@ impl Line {
     }
 }
 
-/// 정류소 사이 선 (D073): 노선 색 바탕 띠를 모두 그린 뒤, 속도가 있는 구간은 위쪽(세로 구간은
-/// 바깥쪽) 절반을 속도 색으로 덧칠하고 그 안쪽에 진회색 구분선을 둔다.
+/// 정류소 사이 선 (D073, D080): 노선 색 바탕 띠를 모두 그린 뒤, 속도가 있는 구간은 위쪽(세로 구간은
+/// 바깥쪽)을 속도 색으로 덧칠하고 그 안쪽을 `gap`(지도 바탕색)으로 띄운다.
 /// 구간 i의 속도는 순번 i+2 (원본 `_speed_color(i + 2)`)
 pub fn lines(
     at: &[Pos2],
@@ -281,6 +291,7 @@ pub fn lines(
     speeds: &HashMap<i64, f64>,
     route: Color32,
     dark: bool,
+    gap: Color32,
 ) -> Vec<Line> {
     let half = ROUTE_W / 2.0;
     let segments: Vec<(Pos2, Pos2, Vec2)> = (0..at.len().saturating_sub(1))
@@ -311,11 +322,7 @@ pub fn lines(
         let seq = i64::try_from(i + 2).unwrap_or(i64::MAX);
         if let Some(color) = speed_color(speeds.get(&seq).copied(), dark) {
             out.push(line(s, [half - SPEED_W, half], color));
-            out.push(line(
-                s,
-                [half - SPEED_W - DIVIDER_W, half - SPEED_W],
-                DIVIDER,
-            ));
+            out.push(line(s, [half - SPEED_W - GAP_W, half - SPEED_W], gap));
         }
     }
     out
@@ -676,7 +683,8 @@ fn paint_route(ui: &Ui, map: &RouteMap, layout: &Grid, at: &[Pos2], origin: Vec2
     let color = route_color(&map.route.rtype);
     let ink = route_ink(color, visuals.panel_fill);
     let ppp = ui.ctx().pixels_per_point();
-    for line in lines(at, layout, &map.speeds, color, visuals.dark_mode) {
+    let gap = visuals.panel_fill;
+    for line in lines(at, layout, &map.speeds, color, visuals.dark_mode, gap) {
         painter.rect_filled(line.rect(origin, ppp), 0.0, line.color);
     }
     // 행을 넘는 곳의 ↓ (원본 【4-14】 ⑦)
@@ -1170,18 +1178,19 @@ mod tests {
         let route = route_color("3");
         // 구간 0(순번 2) 빠름, 구간 1 정보 없음(-1), 구간 14(행 넘김, 순번 16) 느림
         let speeds = HashMap::from([(2, 25.0), (3, -1.0), (16, 5.0)]);
-        let all = lines(&at, &g, &speeds, route, false);
-        assert_eq!(all.len(), 39 + 2 * 2, "속도 있는 두 구간만 속도·구분선 띠");
+        let gap = Color32::from_rgb(0xF0, 0xF0, 0xF0);
+        let all = lines(&at, &g, &speeds, route, false, gap);
+        assert_eq!(all.len(), 39 + 2 * 2, "속도 있는 두 구간만 속도·틈 띠");
         // 바탕 띠 39개가 먼저, 모두 같은 노선 색 10px (회차 전후 같음)
         for l in &all[..39] {
             assert_eq!((l.color, l.band), (route, [-5.0, 5.0]));
         }
         assert_eq!((all[0].from, all[0].to), (at[0], at[1]));
-        // 구간 0(가로): 위쪽 5px 초록, 그 아래 1px 진회색
+        // 구간 0(가로): 위쪽 4px 초록, 그 아래 2px 바탕색 틈, 남는 노선 색 4px
         assert_eq!(all[39].normal, vec2(0.0, -1.0));
-        assert_eq!(all[39].band, [0.0, 5.0]);
+        assert_eq!(all[39].band, [1.0, 5.0]);
         assert_eq!(all[39].color, speed_color(Some(25.0), false).expect("초록"));
-        assert_eq!((all[40].band, all[40].color), ([-1.0, 0.0], DIVIDER));
+        assert_eq!((all[40].band, all[40].color), ([-1.0, 1.0], gap));
         // 구간 14: 짝수 행 끝은 세로로 내려가고, 속도는 바깥쪽(오른쪽)
         assert_eq!(
             (all[41].from, all[41].to),
@@ -1191,11 +1200,13 @@ mod tests {
         assert_eq!(all[41].color, speed_color(Some(5.0), false).expect("빨강"));
         // 구간 1(정보 없음)은 바탕 띠만
         assert!(!all[39..].iter().any(|l| l.from == at[1]));
-        // 화면 픽셀에 맞춘 사각형: 가로 구간 바탕 10px, 속도 5px가 중심선 바로 위
+        // 화면 픽셀에 맞춘 사각형: 가로 구간 바탕 10px, 속도 4px가 맨 위, 틈 2px가 중심선에 걸침
         let base = all[0].rect(Vec2::ZERO, 1.0);
         let speed = all[39].rect(Vec2::ZERO, 1.0);
-        assert_eq!((base.height(), speed.height()), (10.0, 5.0));
-        assert_eq!((speed.top(), speed.bottom()), (base.top(), base.center().y));
+        let gap_rect = all[40].rect(Vec2::ZERO, 1.0);
+        assert_eq!((base.height(), speed.height()), (10.0, 4.0));
+        assert_eq!((speed.top(), speed.bottom()), (base.top(), gap_rect.top()));
+        assert_eq!(gap_rect.bottom(), base.center().y + 1.0);
     }
 
     #[test]
@@ -1211,8 +1222,22 @@ mod tests {
             assert_eq!(c(-1.0), None);
             assert_eq!(speed_color(None, dark), None);
         }
-        assert_eq!(route_color("3"), Color32::from_rgb(0x00, 0x68, 0xB7));
+        assert_eq!(route_color("3"), TRUNK);
         assert_eq!(route_color("?"), route_color("0"));
+    }
+
+    #[test]
+    fn map_main_route_colors_show_on_both_themes() {
+        // 광역·간선·지선·순환 선은 라이트·다크 지도 바탕 모두에서 3:1 이상 (D080)
+        use crate::theme::{self, System};
+        for system in [&System::LIGHT, &System::DARK] {
+            let bg = theme::derive(system, false).surface;
+            for (rtype, color) in [("6", EXPRESS), ("3", TRUNK), ("4", BRANCH), ("5", CIRCULAR)] {
+                assert_eq!(route_color(rtype), color);
+                let ratio = theme::ratio(rgb(color), bg);
+                assert!(ratio >= 3.0, "{rtype}: {ratio}");
+            }
+        }
     }
 
     #[test]
@@ -1284,10 +1309,10 @@ mod tests {
                 assert!(ratio >= 4.5, "{rtype} on {bg:?}: {ratio}");
             }
         }
-        // 이미 읽히는 색은 그대로 (라이트 바탕의 간선 파랑)
-        let light = theme::derive(&System::LIGHT, false).surface;
-        let light = Color32::from_rgb(light.r, light.g, light.b);
-        assert_eq!(route_ink(route_color("3"), light), route_color("3"));
+        // 이미 읽히는 색은 그대로 (다크 바탕의 순환)
+        let dark = theme::derive(&System::DARK, false).surface;
+        let dark = Color32::from_rgb(dark.r, dark.g, dark.b);
+        assert_eq!(route_ink(CIRCULAR, dark), CIRCULAR);
     }
 
     #[test]
