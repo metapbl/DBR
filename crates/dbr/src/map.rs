@@ -31,15 +31,15 @@ const ROUTE_W: f32 = 10.0;
 const SPEED_W: f32 = 4.0;
 const GAP_W: f32 = 2.0;
 
-/// 노선 종류 색 (원본 【2-6】). 광역·간선·지선·순환은 라이트·다크 바탕 모두 3:1 이상인 차분한 색 (D080)
+/// 노선 종류 색 (원본 【2-6】). 모두 라이트·다크 바탕에서 3:1 이상인 차분한 색 (D080·D082)
 const EXPRESS: Color32 = Color32::from_rgb(0xC0, 0x53, 0x49); // 광역
 const TRUNK: Color32 = Color32::from_rgb(0x3A, 0x7A, 0xBB); // 간선
-const BRANCH: Color32 = Color32::from_rgb(0x40, 0x91, 0x50); // 지선
+const BRANCH: Color32 = Color32::from_rgb(0x40, 0x91, 0x50); // 지선·마을
 const CIRCULAR: Color32 = Color32::from_rgb(0xA9, 0x83, 0x1E); // 순환
-const AIRPORT: Color32 = Color32::from_rgb(0xC8, 0xA0, 0x00); // 공항
-const SUBURB: Color32 = Color32::from_rgb(0x20, 0xB2, 0xAA); // 경기·인천
-const RETIRED: Color32 = Color32::from_rgb(0x88, 0x88, 0x88); // 폐지
-const OTHER: Color32 = Color32::from_rgb(0x33, 0x33, 0x33); // 공용·기타
+const AIRPORT: Color32 = Color32::from_rgb(0x93, 0x63, 0xC4); // 공항
+const SUBURB: Color32 = Color32::from_rgb(0x27, 0x86, 0x7E); // 경기·인천
+const RETIRED: Color32 = Color32::from_rgb(0x79, 0x79, 0x79); // 폐지
+const OTHER: Color32 = Color32::from_rgb(0x69, 0x7B, 0x8E); // 공용·기타
 
 /// 구간 속도 색 [10 km/h 미만, 20 미만, 20 이상] (D050)
 const SPEED_LIGHT: [Color32; 3] = [
@@ -108,7 +108,7 @@ fn type_label(rtype: &str) -> &'static str {
     }
 }
 
-/// 노선 색 (원본 【2-6】 노선 종류 코드, 색은 D080). 마을버스는 실제 차체처럼 지선 색 (D081)
+/// 노선 색 (원본 【2-6】 노선 종류 코드, 색은 D080·D082). 마을버스는 실제 차체처럼 지선 색 (D081)
 pub fn route_color(rtype: &str) -> Color32 {
     match rtype {
         "1" => AIRPORT,
@@ -1225,19 +1225,24 @@ mod tests {
     }
 
     #[test]
-    fn map_main_route_colors_show_on_both_themes() {
-        // 광역·간선·지선·순환 선은 라이트·다크 지도 바탕 모두에서 3:1 이상 (D080), 마을은 지선 색 (D081)
+    fn map_route_colors_show_on_both_themes() {
+        // 모든 노선 종류 선은 라이트·다크 지도 바탕 모두에서 3:1 이상 (D080·D082), 마을은 지선 색 (D081)
         use crate::theme::{self, System};
         for system in [&System::LIGHT, &System::DARK] {
             let bg = theme::derive(system, false).surface;
-            let main = [
-                ("6", EXPRESS),
+            let all = [
+                ("1", AIRPORT),
+                ("2", BRANCH),
                 ("3", TRUNK),
                 ("4", BRANCH),
-                ("2", BRANCH),
                 ("5", CIRCULAR),
+                ("6", EXPRESS),
+                ("7", SUBURB),
+                ("8", SUBURB),
+                ("9", RETIRED),
+                ("0", OTHER),
             ];
-            for (rtype, color) in main {
+            for (rtype, color) in all {
                 assert_eq!(route_color(rtype), color);
                 let ratio = theme::ratio(rgb(color), bg);
                 assert!(ratio >= 3.0, "{rtype}: {ratio}");
