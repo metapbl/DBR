@@ -34,7 +34,6 @@ pub fn lines(update: &Update) -> Vec<String> {
         Update::Started { path, interval } => vec![
             format!("자동 저장 파일: {}", path.display()),
             format!("▶ 자동 기록을 시작합니다. (주기: {interval}초)"),
-            "PC가 절전 상태이면 기록되지 않습니다.".into(),
         ],
         Update::SaveFailed(e) => vec![save_error(e)],
         Update::Completed { done, live } => vec![
@@ -324,7 +323,6 @@ mod tests {
             [
                 "자동 저장 파일: 대진여객운행기록_20261209_100000.xlsx",
                 "▶ 자동 기록을 시작합니다. (주기: 25초)",
-                "PC가 절전 상태이면 기록되지 않습니다.",
             ]
         );
         assert!(all[14..18].iter().all(Vec::is_empty));

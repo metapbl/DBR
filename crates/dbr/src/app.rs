@@ -57,6 +57,17 @@ pub const MENUS: [&str; 4] = ["기록", "설정", "노선 선택", "도움말"];
 /// 지도 위 노선 탭의 종류 색 점 지름 (점)
 const TAB_DOT: f32 = 10.0;
 
+/// 창 최소 크기 (D088): 지도 몫과 기록 표 최소 폭이 들어가고, 1366×768 화면에 들어간다
+pub const MIN_WINDOW: [f32; 2] = [1100.0, 680.0];
+/// 기록 표가 비켜 줘야 하는 지도 몫 (D088)
+const CENTER_MIN: f32 = 600.0;
+const RECORDS_MIN: f32 = 360.0;
+/// 기록 표 처음 폭
+const RECORDS_W: f32 = 560.0;
+
+/// 기록 시작 때 안내 (D044·D088): 막는 것과 못 막는 것, 그래서 하지 말 것
+const SLEEP_NOTE: &str = "기록 중에는 PC가 저절로 절전 모드에 들어가지 않게 막습니다(화면은 꺼질 수 있음). 직접 절전을 누르거나 노트북 덮개를 닫으면 그동안 기록되지 않으니, 기록이 끝날 때까지 절전하지 마세요.";
+
 const RECORD_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::R);
 const FOLDER_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 
@@ -164,6 +175,8 @@ pub struct App {
     /// 시작·중지 예약 시각 (작업 스레드도 같은 값을 들고 시각이 되면 알린다)
     start_at: Option<NaiveDateTime>,
     stop_at: Option<NaiveDateTime>,
+    /// 사용자가 고른 기록 표 폭: 창을 줄였다 키워도 이 폭으로 돌아온다 (D088)
+    records_w: f32,
     /// 기록 중 마지막 갱신과 다음 갱신 예정 (상태 줄, D083)
     refreshed: Option<(NaiveDateTime, NaiveDateTime)>,
     /// 실행 시 자동 기록 시작이 아직 남았다 (첫 노선 준비 때 한 번, 원본 【6-28】)
@@ -385,6 +398,7 @@ impl App {
             start_at: None,
             stop_at: None,
             refreshed: None,
+            records_w: RECORDS_W,
             autostart,
             awake: None,
             quitting: false,
@@ -857,8 +871,13 @@ impl App {
             .app_reverse_domain("kr.daejin.bus-recorder")
             .create()
         {
-            Ok(awake) => self.awake = Some(awake),
-            Err(e) => self.note(&format!("[경고] 절전 방지를 걸지 못했습니다: {e}")),
+            Ok(awake) => {
+                self.awake = Some(awake);
+                self.note(SLEEP_NOTE);
+            }
+            Err(e) => self.note(&format!(
+                "[경고] 절전 방지를 걸지 못했습니다: {e} — 기록이 끝날 때까지 PC 절전 설정을 \"안 함\"으로 두세요."
+            )),
         }
     }
 
@@ -939,20 +958,6 @@ impl App {
                     self.help = Some(Help::Info);
                 }
             });
-            // 상태 줄 (D083): 메뉴 오른쪽, 경고면 경고색
-            let status = Status {
-                recording: self.recording(),
-                refreshed: self.refreshed,
-                start_at: self.start_at,
-                stop_at: self.stop_at,
-            };
-            let (text, warn) = status.line(Local::now().naive_local());
-            ui.add_space(16.0);
-            if warn {
-                ui.colored_label(ui.visuals().warn_fg_color, text);
-            } else {
-                ui.label(text);
-            }
             // 원본 메뉴바 오른쪽 정보 줄
             ui.with_layout(Layout::right_to_left(Align::Center), dialogs::corner);
         });
@@ -1105,6 +1110,20 @@ impl App {
     fn log_panel(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("  로그  ").strong());
+            // 상태 줄 (D083·D088): 로그 머리 줄, 경고면 경고색
+            let status = Status {
+                recording: self.recording(),
+                refreshed: self.refreshed,
+                start_at: self.start_at,
+                stop_at: self.stop_at,
+            };
+            let (text, warn) = status.line(Local::now().naive_local());
+            ui.add_space(8.0);
+            if warn {
+                ui.colored_label(ui.visuals().warn_fg_color, text);
+            } else {
+                ui.label(text);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let fold = if self.log_open { "접기" } else { "펼치기" };
                 if ui.small_button(fold).clicked() {
@@ -1303,6 +1322,32 @@ pub fn tick(ui: &mut Ui, on: bool, text: &str, round: bool) -> egui::Response {
 }
 
 /// 기록 표: 굵은 제목, 머리글 줄, 줄무늬 행. 글자는 가장 작은 크기 (D073)
+/// 기록 표 폭: 고른 폭, 단 지도 몫을 남기고 최소 폭은 지킨다 (D088)
+fn records_width(wanted: f32, available: f32) -> f32 {
+    wanted.min(available - CENTER_MIN).max(RECORDS_MIN)
+}
+
+/// 기록 표 패널 (D088). egui는 지난 화면의 폭을 기억해 창을 줄였다 키우면 작은 폭에 머문다:
+/// 고른 폭(`wanted`)을 따로 두고 매번 그 폭으로 되돌린다. 사용자가 끌어 바꾸면 그 폭이 고른 폭. 보인 폭을 돌려준다
+fn records_panel(ui: &mut Ui, wanted: &mut f32, add: impl FnOnce(&mut Ui)) -> f32 {
+    let width = records_width(*wanted, ui.available_width());
+    // egui `Panel`이 폭을 기억하는 자리 (부모 범위 ID + 패널 이름)
+    let id = ui.scope_id().with_salt(egui::IdSalt::new("records"));
+    let outer_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 0.0));
+    ui.data_mut(|d| d.insert_persisted(id, egui::PanelState { outer_rect }));
+    let shown = Panel::right("records")
+        .resizable(true)
+        .min_size(RECORDS_MIN)
+        .show(ui, add)
+        .response
+        .rect
+        .width();
+    if (shown - width).abs() > 0.5 {
+        *wanted = shown;
+    }
+    shown
+}
+
 /// 인증키가 없을 때 지도 자리 (D087). [인증키 입력]을 누르면 true
 fn no_key_card(ui: &mut Ui) -> bool {
     ui.add_space(ui.available_height() * 0.25);
@@ -1378,16 +1423,14 @@ impl eframe::App for App {
             .resizable(self.log_open)
             .default_size(154.0);
         log.show(ui, |ui| self.log_panel(ui));
-        Panel::right("records")
-            .resizable(true)
-            .default_size(560.0)
-            .show(ui, |ui| {
-                let half = (ui.available_height() / 2.0).max(60.0);
-                ui.allocate_ui(egui::vec2(ui.available_width(), half), |ui| {
-                    record_table(ui, "departs", "운행 출발 시각 기록", &self.departs);
-                });
-                record_table(ui, "arrives", "운행 종료 시각 기록", &self.arrives);
+        let (departs, arrives) = (&self.departs, &self.arrives);
+        records_panel(ui, &mut self.records_w, |ui| {
+            let half = (ui.available_height() / 2.0).max(60.0);
+            ui.allocate_ui(egui::vec2(ui.available_width(), half), |ui| {
+                record_table(ui, "departs", "운행 출발 시각 기록", departs);
             });
+            record_table(ui, "arrives", "운행 종료 시각 기록", arrives);
+        });
         // 원본 【4-16】: 기록 중 1초마다 남은 시간을 줄인다 (중지하면 멈춤)
         if self.recording() {
             while self.tick.elapsed() >= Duration::from_secs(1) {
@@ -1669,6 +1712,54 @@ mod tests {
         }
         // F11에서 더한 것: 시스템 기본 테마, 단축키 목록
         assert!(themes.contains(&"시스템 기본") && MENU_HELP.contains(&"단축키"));
+    }
+
+    #[test]
+    fn app_records_width_comes_back_after_window_grows() {
+        // 창을 줄이면 지도 몫을 남기고 줄고, 다시 키우면 고른 폭으로 돌아온다 (D088)
+        let wanted = 560.0;
+        assert!((records_width(wanted, 1300.0) - wanted).abs() < f32::EPSILON);
+        let small = records_width(wanted, 1000.0);
+        assert!((small - (1000.0 - CENTER_MIN)).abs() < f32::EPSILON);
+        assert!((records_width(wanted, 1300.0) - wanted).abs() < f32::EPSILON);
+        // 아무리 좁아도 최소 폭, 최소 창 크기에서도 지도 몫이 남는다
+        assert!((records_width(wanted, 500.0) - RECORDS_MIN).abs() < f32::EPSILON);
+        const { assert!(MIN_WINDOW[0] >= CENTER_MIN + RECORDS_MIN) };
+    }
+
+    #[test]
+    fn app_records_panel_restores_width_in_real_frames() {
+        // egui가 기억한 폭을 실제로 덮어쓰는지: 창 1400 → 900 → 1400 (D088)
+        let ctx = egui::Context::default();
+        let mut wanted = RECORDS_W;
+        let frame = |w: f32, wanted: &mut f32| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(w, 800.0),
+                )),
+                ..Default::default()
+            };
+            let mut shown = 0.0;
+            let mut out = ctx.run_ui(input, |ui| {
+                shown = records_panel(ui, wanted, |ui| {
+                    // 실제 기록 표처럼 패널을 채운다 (비면 egui가 최소 폭으로 줄인다)
+                    ui.allocate_space(ui.available_size());
+                });
+            });
+            out.textures_delta.clear();
+            shown
+        };
+        let first = frame(1400.0, &mut wanted);
+        assert!((first - RECORDS_W).abs() <= 1.0, "{first}");
+        let small = frame(900.0, &mut wanted);
+        assert!((small - RECORDS_MIN).abs() <= 1.0, "{small}");
+        let back = frame(1400.0, &mut wanted);
+        assert!((back - RECORDS_W).abs() <= 1.0, "{back}");
+        assert!(
+            (wanted - RECORDS_W).abs() <= 1.0,
+            "고른 폭은 그대로 {wanted}"
+        );
     }
 
     #[test]

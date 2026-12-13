@@ -26,7 +26,8 @@ fn main() -> eframe::Result {
     let dir = program_dir();
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title(&title)
-        .with_inner_size([1350.0, 1000.0]);
+        .with_inner_size([1350.0, 1000.0])
+        .with_min_inner_size(app::MIN_WINDOW);
     // 넣어 둔 그림이라 실패하지 않는다 (images 시험이 확인)
     if let Ok(icon) = eframe::icon_data::from_png_bytes(images::WINDOW_ICON) {
         viewport = viewport.with_icon(icon);
