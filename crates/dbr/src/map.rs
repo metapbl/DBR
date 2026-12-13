@@ -26,8 +26,8 @@ const CIRCLE_R_SPECIAL: f32 = 13.0;
 const TEXT_X_OFFSET: f32 = -1.0;
 const FONT_CAP: f32 = 150.0;
 const MIN_MAP_WIDTH: f32 = 600.0;
-/// 선 (D073, D080): 노선 색 10px 위쪽(세로 구간은 바깥쪽) 4px에 속도 색, 그 안쪽 2px 바탕색 틈
-const ROUTE_W: f32 = 10.0;
+/// 선 (D073, D080): 노선 색 띠 위쪽(세로 구간은 바깥쪽) 4px에 속도 색, 그 안쪽 2px 바탕색 틈.
+/// 원본 크기 값이고 원이 커지면 같이 굵어진다 (D084)
 const SPEED_W: f32 = 4.0;
 const GAP_W: f32 = 2.0;
 
@@ -161,6 +161,32 @@ impl Grid {
         CIRCLE_R_SPECIAL * self.grow().min(1.4)
     }
 
+    /// 선 굵기는 원이 커진 비율만큼, 정수 픽셀로 (D084)
+    fn scaled(&self, width: f32) -> f32 {
+        (width * self.circle() / CIRCLE_R).round()
+    }
+
+    fn speed_w(&self) -> f32 {
+        self.scaled(SPEED_W)
+    }
+
+    fn gap_w(&self) -> f32 {
+        self.scaled(GAP_W)
+    }
+
+    /// 노선 띠: 속도 띠와 남는 노선 띠가 같은 굵기가 되게 속도·틈에서 정한다 (원본 크기 10)
+    fn route_w(&self) -> f32 {
+        2.0 * self.speed_w() + self.gap_w()
+    }
+
+    fn station_stroke(&self) -> f32 {
+        self.scaled(STATION_STROKE)
+    }
+
+    fn arrow_gap(&self) -> f32 {
+        self.scaled(ARROW_GAP)
+    }
+
     /// 정류소 번호 pt
     fn number(&self) -> f32 {
         self.name.min(NUMBER_MAX).max(self.font)
@@ -291,7 +317,7 @@ pub fn lines(
     dark: bool,
     gap: Color32,
 ) -> Vec<Line> {
-    let half = ROUTE_W / 2.0;
+    let (half, speed_w, gap_w) = (g.route_w() / 2.0, g.speed_w(), g.gap_w());
     let segments: Vec<(Pos2, Pos2, Vec2)> = (0..at.len().saturating_sub(1))
         .map(|i| {
             let (a, b) = (at[i], at[i + 1]);
@@ -319,8 +345,8 @@ pub fn lines(
     for (i, &s) in segments.iter().enumerate() {
         let seq = i64::try_from(i + 2).unwrap_or(i64::MAX);
         if let Some(color) = speed_color(speeds.get(&seq).copied(), dark) {
-            out.push(line(s, [half - SPEED_W, half], color));
-            out.push(line(s, [half - SPEED_W - GAP_W, half - SPEED_W], gap));
+            out.push(line(s, [half - speed_w, half], color));
+            out.push(line(s, [half - speed_w - gap_w, half - speed_w], gap));
         }
     }
     out
@@ -607,7 +633,8 @@ pub fn bold(size: f32) -> FontId {
 
 /// 정류소 이름을 `slanted`에 넘길 자리. 키운 이름은 글자 상자 왼쪽 아래를 원 바깥 45° 자리에 둔다 (D071).
 /// 위에서 세로선이 내려오는 정류소는 상자 왼쪽 끝이 선 밖에 오게 오른쪽으로 민다 (D079)
-fn name_origin(p: Pos2, r: f32, h: f32, enlarged: bool, line_above: bool) -> Pos2 {
+/// `line_above`: 위에서 세로선이 내려오면 노선 띠 굵기의 반
+fn name_origin(p: Pos2, r: f32, h: f32, enlarged: bool, line_above: Option<f32>) -> Pos2 {
     // `slanted`가 여백을 -45°로 돌려 더하면 가로로 여백·√2 오른쪽이다
     let margin = TEXT_MARGIN * SQRT_2;
     let at = if enlarged {
@@ -617,11 +644,9 @@ fn name_origin(p: Pos2, r: f32, h: f32, enlarged: bool, line_above: bool) -> Pos
         pos2(p.x + TEXT_X_OFFSET, p.y - r - 2.0)
     };
     let left = at.x + margin;
-    let clear = p.x + ROUTE_W / 2.0;
-    if line_above && left < clear {
-        at + vec2(clear - left, 0.0)
-    } else {
-        at
+    match line_above.map(|half| p.x + half) {
+        Some(clear) if left < clear => at + vec2(clear - left, 0.0),
+        _ => at,
     }
 }
 
@@ -694,7 +719,7 @@ fn paint_route(ui: &Ui, map: &RouteMap, layout: &Grid, at: &[Pos2], origin: Vec2
         // 선(속도 색이 칠해지는 바깥쪽) 밖에 그린다: 선 위에 그리면 같은 색이라 묻힌다.
         // 화살표 중심을 선 중심에서 양쪽 같은 거리에 둔다 (D073)
         let arrow = painter.layout_no_wrap("↓".to_owned(), bold(pt(11.0)), ink);
-        let off = ROUTE_W / 2.0 + ARROW_GAP + arrow.size().x / 2.0;
+        let off = layout.route_w() / 2.0 + layout.arrow_gap() + arrow.size().x / 2.0;
         let x = if row.is_multiple_of(2) {
             PAD_X + f(layout.per_row - 1) * layout.cell_w + off
         } else {
@@ -717,7 +742,7 @@ fn paint_route(ui: &Ui, map: &RouteMap, layout: &Grid, at: &[Pos2], origin: Vec2
         let (label, label_color, font, r) = if let Some(word) = special {
             // 원본: 흰 원에 노선 색 굵은 글자 (D050 노선 색, 글자는 흰 원에서 4.5:1)
             let r = layout.circle_special();
-            painter.circle(p, r, Color32::WHITE, Stroke::new(2.0, color));
+            painter.circle(p, r, Color32::WHITE, Stroke::new(layout.scaled(2.0), color));
             let label_ink = route_ink(color, Color32::WHITE);
             (
                 word.to_owned(),
@@ -729,18 +754,20 @@ fn paint_route(ui: &Ui, map: &RouteMap, layout: &Grid, at: &[Pos2], origin: Vec2
             // 회차 전후 같은 노선 색 (D073)
             let r = layout.circle();
             // 테두리만 안쪽으로 굵게: 바깥 지름은 2px 때와 같다 (D073)
-            let inner = r - (STATION_STROKE - 2.0) / 2.0;
+            let stroke = layout.station_stroke();
+            let inner = r - (stroke - 2.0) / 2.0;
             painter.circle(
                 p,
                 inner,
                 visuals.extreme_bg_color,
-                Stroke::new(STATION_STROKE, color),
+                Stroke::new(stroke, color),
             );
             let font = FontId::proportional(pt(layout.number()));
             ((i + 1).to_string(), text_color, font, r)
         };
         let name = short_name(&stop.name);
-        let line_above = i > 0 && i.is_multiple_of(layout.per_row);
+        let line_above =
+            (i > 0 && i.is_multiple_of(layout.per_row)).then(|| layout.route_w() / 2.0);
         let place = |font: &FontId| {
             let h = ui.ctx().fonts_mut(|f| f.row_height(font));
             name_origin(p, r, h, layout.name > layout.font, line_above)
@@ -752,7 +779,7 @@ fn paint_route(ui: &Ui, map: &RouteMap, layout: &Grid, at: &[Pos2], origin: Vec2
                     .size()
                     .x;
                 let height = ui.ctx().fonts_mut(|f| f.row_height(font));
-                let at = name_origin(p, radius, height, layout.name > layout.font, false);
+                let at = name_origin(p, radius, height, layout.name > layout.font, None);
                 p.y - (at.y - width / SQRT_2)
             };
             // 첫 줄은 위에 원이 없다. 아니면 가장 긴 보통 이름(9글자+..)만큼만 올라간다
@@ -1117,6 +1144,41 @@ mod tests {
         assert!(g.cell_h > 70.0 && g.name >= g.font && g.name <= NAME_MAX);
     }
 
+    #[test]
+    fn map_line_widths_grow_with_circles() {
+        // 원본 크기(좁은 창)는 지금 값 그대로: 띠 10 = 속도 4 + 틈 2 + 노선 4, 테두리 3, ↓ 간격 4
+        let base = grid(40, 420.0, 300.0);
+        let widths = |g: &Grid| {
+            [
+                g.route_w(),
+                g.speed_w(),
+                g.gap_w(),
+                g.station_stroke(),
+                g.arrow_gap(),
+            ]
+        };
+        assert_eq!(widths(&base), [10.0, 4.0, 2.0, 3.0, 4.0]);
+        // 창이 커지면 원이 커진 비율만큼 굵어진다 (D084)
+        for (n, w, h) in [
+            (40, 1000.0, 600.0),
+            (88, 1000.0, 900.0),
+            (20, 1600.0, 1000.0),
+        ] {
+            let g = fill(grid(n, w, h), n, h);
+            let all = widths(&g);
+            assert!(all.iter().all(|v| v.fract() == 0.0), "정수 픽셀 {all:?}");
+            assert!(
+                all.iter().zip(widths(&base)).all(|(v, b)| *v >= b),
+                "{all:?}"
+            );
+            // 속도 띠와 남는 노선 띠가 같은 굵기, 띠는 원 지름보다 가늘다
+            assert!(near(g.route_w(), 2.0 * g.speed_w() + g.gap_w()));
+            assert!(g.route_w() < 2.0 * g.circle(), "{all:?} 원 {}", g.circle());
+        }
+        let big = fill(grid(40, 1000.0, 600.0), 40, 600.0);
+        assert!(big.route_w() > 10.0, "{:?}", widths(&big));
+    }
+
     /// (항목 순서, x, y, 지난 정류소, 비율, 밀어내기)
     type Expect = (usize, f32, f32, usize, f32, f32);
 
@@ -1275,14 +1337,14 @@ mod tests {
         let p = pos2(100.0, 300.0);
         for enlarged in [true, false] {
             for (r, h) in [(8.0, 10.0), (12.0, 18.0)] {
-                let at = name_origin(p, r, h, enlarged, true);
-                assert!(at.x + TEXT_MARGIN * SQRT_2 >= p.x + ROUTE_W / 2.0, "{at:?}");
+                let at = name_origin(p, r, h, enlarged, Some(5.0));
+                assert!(at.x + TEXT_MARGIN * SQRT_2 >= p.x + 5.0, "{at:?}");
                 // 세로선이 없으면 자리 그대로 (D071)
-                let plain = name_origin(p, r, h, enlarged, false);
+                let plain = name_origin(p, r, h, enlarged, None);
                 assert!(near(plain.y, at.y) && plain.x <= at.x);
             }
         }
-        let plain = name_origin(p, 12.0, 18.0, true, false);
+        let plain = name_origin(p, 12.0, 18.0, true, None);
         // 세로선이 없으면 상자 왼쪽 아래가 원 바깥 45° 자리
         let left = plain.x + TEXT_MARGIN * SQRT_2;
         let corner = p + vec2(1.0, -1.0) * 13.0 / SQRT_2;
