@@ -31,13 +31,14 @@ fn main() -> eframe::Result {
     if let Ok(icon) = eframe::icon_data::from_png_bytes(images::WINDOW_ICON) {
         viewport = viewport.with_icon(icon);
     }
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport,
         // 창 위치·크기: eframe이 모니터 목록에 맞춰 복원한다 (화면 밖이면 안으로, D061 수정)
         persist_window: true,
         persistence_path: Some(dir.join("DJ_Bus_Window.ron")),
         ..Default::default()
     };
+    graphics(&mut options.wgpu_options);
     // 창을 띄우기 전에 읽는다 (화면 스레드가 돌기 시작한 뒤에는 파일을 읽지 않는다)
     let config_path = dir.join("DJ_Bus_Config.ini");
     let config = Config::load(&config_path);
@@ -61,6 +62,18 @@ fn main() -> eframe::Result {
     )
 }
 
+/// 그래픽: Windows는 DirectX 12·OpenGL만 연다. Intel UHD 600 드라이버가 Vulkan을 여는 순간 접근 위반으로
+/// 꺼진 PC가 있었다 (D086). 환경 변수 `WGPU_BACKEND`가 있으면 그것을 따른다.
+fn graphics(wgpu: &mut eframe::egui_wgpu::WgpuConfiguration) {
+    use eframe::wgpu::Backends;
+    if cfg!(windows)
+        && Backends::from_env().is_none()
+        && let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu.wgpu_setup
+    {
+        setup.instance_descriptor.backends = Backends::DX12 | Backends::GL;
+    }
+}
+
 /// 기록·설정 파일 폴더: 실행 파일 폴더, macOS는 .app이 있는 폴더 (D028).
 fn program_dir() -> PathBuf {
     let exe = std::env::current_exe().unwrap_or_default();
@@ -72,4 +85,24 @@ fn program_dir() -> PathBuf {
         dir.pop();
     }
     dir
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
+    use eframe::wgpu::Backends;
+
+    #[test]
+    fn graphics_skip_vulkan_on_windows() {
+        // 다른 PC(Intel UHD 600)에서 Vulkan을 여는 순간 접근 위반으로 꺼졌다 (D086)
+        let mut wgpu = WgpuConfiguration::default();
+        super::graphics(&mut wgpu);
+        let WgpuSetup::CreateNew(setup) = &wgpu.wgpu_setup else {
+            panic!("새로 만드는 설정이어야 한다");
+        };
+        let backends = setup.instance_descriptor.backends;
+        if cfg!(windows) && Backends::from_env().is_none() {
+            assert_eq!(backends, Backends::DX12 | Backends::GL);
+        }
+    }
 }
