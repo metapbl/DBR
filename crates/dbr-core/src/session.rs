@@ -34,12 +34,12 @@ pub enum Command {
         main: String,
         back: String,
     },
-    /// [노선 선택]에서 체크 (원본 【6-20-3】)
+    /// 노선 목록에서 체크 (원본 【6-20-3】)
     AddRoute {
         id: String,
         name: String,
     },
-    /// [노선 선택]에서 체크 해제
+    /// 노선 목록에서 체크 해제
     RemoveRoute(String),
     /// 기록 시작. 시작 예약은 취소된다 (확인은 화면이 먼저 받는다)
     Start,

@@ -92,7 +92,7 @@ fn f(n: usize) -> f32 {
 }
 
 /// 노선 종류 이름 (원본 【2-6】 `ROUTE_TYPE_LABEL`)
-fn type_label(rtype: &str) -> &'static str {
+pub fn type_label(rtype: &str) -> &'static str {
     match rtype {
         "1" => "공항",
         "2" => "마을",
@@ -566,6 +566,11 @@ pub struct RouteMap {
 }
 
 impl RouteMap {
+    /// 운행 중인 버스 대수
+    pub fn running(&self) -> usize {
+        self.buses.len()
+    }
+
     pub fn new(route: Route) -> Self {
         Self {
             route,
@@ -943,37 +948,34 @@ pub fn header(ui: &mut Ui, map: &RouteMap) {
     let color = route_color(&route.rtype);
     let text = ui.visuals().text_color();
     let weak = ui.visuals().weak_text_color();
-    let (bar, _) = ui.allocate_exact_size(vec2(5.0, 52.0), Sense::hover());
+    let (bar, _) = ui.allocate_exact_size(vec2(5.0, 28.0), Sense::hover());
     ui.painter().rect_filled(bar, 2.5, color);
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(&route.name).font(bold(pt(16.5))).color(text));
-            badge(ui, type_label(&route.rtype), color);
-        });
-        let mut job = egui::text::LayoutJob::default();
-        let mut add = |s: &str, strong: bool| {
-            let (font, color) = if strong {
-                (bold(pt(13.0)), text)
-            } else {
-                (FontId::proportional(pt(10.0)), weak)
-            };
-            job.append(s, 0.0, egui::TextFormat::simple(font, color));
-        };
-        let length = if route.length.is_empty() {
-            "?"
+    // 한 줄: 이름 · 종류 배지 · 정류소·길이·운행 대수 (D085)
+    ui.label(RichText::new(&route.name).font(bold(pt(16.5))).color(text));
+    badge(ui, type_label(&route.rtype), color);
+    ui.add_space(8.0);
+    let mut job = egui::text::LayoutJob::default();
+    let mut add = |s: &str, strong: bool| {
+        let (font, color) = if strong {
+            (bold(pt(13.0)), text)
         } else {
-            &route.length
+            (FontId::proportional(pt(10.0)), weak)
         };
-        add("정류소 ", false);
-        add(&route.stations.len().to_string(), true);
-        add("개   ·   노선 길이 ", false);
-        add(length, true);
-        add(" km   ·   ", false);
-        add(&map.buses.len().to_string(), true);
-        add("대 운행 중", false);
-        ui.label(job);
-    });
+        job.append(s, 0.0, egui::TextFormat::simple(font, color));
+    };
+    let length = if route.length.is_empty() {
+        "?"
+    } else {
+        &route.length
+    };
+    add("정류소 ", false);
+    add(&route.stations.len().to_string(), true);
+    add("개   ·   노선 길이 ", false);
+    add(length, true);
+    add(" km   ·   ", false);
+    add(&map.buses.len().to_string(), true);
+    add("대 운행 중", false);
+    ui.label(job);
 }
 
 fn rgb(c: Color32) -> theme::Rgb {
