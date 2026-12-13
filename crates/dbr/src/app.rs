@@ -341,11 +341,19 @@ impl App {
         );
         let (commands, rx) = mpsc::channel();
         let worker = Some(session.spawn(rx));
-        log.push(
-            Local::now().time(),
-            &format!("{CORP_NAME} 노선목록 조회 중..."),
-        );
-        let _ = commands.send(Command::LoadRoutes(config.selected.clone()));
+        // 키가 없으면 조회하지 않는다: 노선마다 실패 경고만 쌓인다. 키를 넣으면 그때 조회 (D087)
+        if keys.main.is_empty() {
+            log.push(
+                Local::now().time(),
+                "인증키가 없습니다. [설정] → [인증키 입력]에서 등록하세요.",
+            );
+        } else {
+            log.push(
+                Local::now().time(),
+                &format!("{CORP_NAME} 노선목록 조회 중..."),
+            );
+            let _ = commands.send(Command::LoadRoutes(config.selected.clone()));
+        }
         Self {
             ctx,
             config_path,
@@ -1295,6 +1303,22 @@ pub fn tick(ui: &mut Ui, on: bool, text: &str, round: bool) -> egui::Response {
 }
 
 /// 기록 표: 굵은 제목, 머리글 줄, 줄무늬 행. 글자는 가장 작은 크기 (D073)
+/// 인증키가 없을 때 지도 자리 (D087). [인증키 입력]을 누르면 true
+fn no_key_card(ui: &mut Ui) -> bool {
+    ui.add_space(ui.available_height() * 0.25);
+    ui.vertical_centered(|ui| {
+        ui.label(RichText::new("인증키를 등록하세요").heading().strong());
+        ui.add_space(6.0);
+        ui.label(
+            "서울시 버스 API 인증키(공공데이터포털)가 있어야 노선을 불러오고 기록할 수 있습니다.",
+        );
+        ui.label("등록하면 노선목록을 바로 불러옵니다.");
+        ui.add_space(12.0);
+        ui.button("인증키 입력").clicked()
+    })
+    .inner
+}
+
 fn record_table(ui: &mut Ui, id: &str, title: &str, rows: &[Row]) {
     ui.strong(title);
     ui.scope(|ui| {
@@ -1374,6 +1398,12 @@ impl eframe::App for App {
                 .request_repaint_after(Duration::from_secs(1).saturating_sub(self.tick.elapsed()));
         }
         CentralPanel::default().show(ui, |ui| {
+            if !self.has_key() {
+                if no_key_card(ui) {
+                    self.key_dialog = Some(KeyDialog::new(&self.keys, false));
+                }
+                return;
+            }
             // 머리 줄: 왼쪽 노선 제목, 오른쪽 노선 탭 (D076)
             ui.horizontal(|ui| {
                 let shown = self.map_route.as_ref().and_then(|n| self.maps.get(n));
@@ -1639,6 +1669,33 @@ mod tests {
         }
         // F11에서 더한 것: 시스템 기본 테마, 단축키 목록
         assert!(themes.contains(&"시스템 기본") && MENU_HELP.contains(&"단축키"));
+    }
+
+    #[test]
+    fn app_no_key_card_offers_key_input() {
+        // 인증키가 없으면 지도 자리에 안내와 [인증키 입력] (D087)
+        let ctx = egui::Context::default();
+        let mut clicked = true;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| clicked = no_key_card(ui));
+        // 화면에 올리지 않는 시험이라 글꼴 텍스처는 버린다
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|s| {
+                if let egui::Shape::Text(t) = &s.shape {
+                    Some(t.galley.text().to_owned())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("인증키를 등록하세요")),
+            "{texts:?}"
+        );
+        assert!(texts.iter().any(|t| t == "인증키 입력"), "{texts:?}");
+        assert!(!clicked, "누르지 않았다");
     }
 
     #[test]
