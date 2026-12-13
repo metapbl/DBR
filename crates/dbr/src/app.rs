@@ -66,7 +66,7 @@ const RECORDS_MIN: f32 = 360.0;
 const RECORDS_W: f32 = 560.0;
 
 /// 기록 시작 때 안내 (D044·D088): 막는 것과 못 막는 것, 그래서 하지 말 것
-const SLEEP_NOTE: &str = "기록 중에는 PC가 저절로 절전 모드에 들어가지 않게 막습니다(화면은 꺼질 수 있음). 직접 절전을 누르거나 노트북 덮개를 닫으면 그동안 기록되지 않으니, 기록이 끝날 때까지 절전하지 마세요.";
+const SLEEP_NOTE: &str = "기록 중 자동 절전은 프로그램이 막습니다. 그러나 노트북 덮개를 닫거나 직접 절전을 클릭하지 마세요.";
 
 const RECORD_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::R);
 const FOLDER_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
