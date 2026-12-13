@@ -442,7 +442,7 @@ impl App {
                 self.keys_checked(main, back.as_ref());
             }
             match update {
-                Update::RoutesReady { list, selected } => self.routes_ready(list, selected),
+                Update::RoutesReady { list, selected, .. } => self.routes_ready(list, selected),
                 Update::Judge(Event::RouteLoaded(r)) => {
                     // [노선 선택] 체크로 하나 더한 노선 (노선 준비 중의 노선 정보는 RoutesReady가 끝을 알린다)
                     if self.adding.as_ref() == Some(&r.id) {

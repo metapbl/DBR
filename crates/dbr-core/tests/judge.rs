@@ -436,6 +436,7 @@ fn init_detail(server: &Server, client: &mut Client, judge: &mut Judge) -> Vec<E
             ("busRouteId", "R1"),
             ("busRouteNm", "가"),
             ("corpNm", "대진여객"),
+            ("routeType", "2"),
         ]]),
     )];
     for q in ["1", "2", "3", "4", "5", "6", "7", "8", "9"] {
@@ -491,6 +492,8 @@ fn route_details_for_log_and_map() {
         panic!("{events:?}");
     };
     assert_eq!(names, &["가"]);
+    // 노선 목록 묶음(D085)은 검색 응답의 종류, 노선 정보의 종류와 따로
+    assert_eq!(judge.route_types().get("R1").map(String::as_str), Some("2"));
     assert_eq!(
         (
             route.corp.as_str(),

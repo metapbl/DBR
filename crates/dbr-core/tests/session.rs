@@ -412,7 +412,7 @@ fn all_searches_fail_keeps_saved_selection() {
     assert!(matches!(updates[0], Update::Judge(Event::RouteListFailed)));
     assert!(matches!(
         updates.last(),
-        Some(Update::RoutesReady { list, selected }) if *list == saved && *selected == saved
+        Some(Update::RoutesReady { list, selected, .. }) if *list == saved && *selected == saved
     ));
 }
 
@@ -440,7 +440,7 @@ fn routes_come_in_route_number_order() {
     server.answer("getBusRouteList?8", ok(&[route("R110B", "110B국민대")]));
     let mut rig = Rig::new(&server, "order");
     rig.session.command(Command::LoadRoutes(Vec::new()));
-    let Some(Update::RoutesReady { list, selected }) = rig.take().pop() else {
+    let Some(Update::RoutesReady { list, selected, .. }) = rig.take().pop() else {
         panic!("노선 준비");
     };
     let names: Vec<&str> = list.iter().map(|(_, n)| n.as_str()).collect();

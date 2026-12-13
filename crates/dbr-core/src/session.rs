@@ -3,6 +3,7 @@
 //! 화면은 확인 창(이전 기록 지우기, 예약 취소 확인 등)과 로그 문구를 맡고, 여기서는 정해진 일만 한다.
 //! 시계는 주입한다: 시험은 가짜 시계로 [`Session::command`]·[`Session::poll`]을 직접 부른다.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -65,11 +66,12 @@ pub enum Command {
 pub enum Update {
     /// 판정이 알린 일
     Judge(Event),
-    /// 노선 준비 끝 (원본 【6-20】 "노선 초기화 완료"): [노선 선택] 목록과 그중 기록할 노선, 모두 (ID, 이름) 노선 번호 순.
-    /// 선택에서 목록에 없는 노선은 빠졌다 (원본은 이것을 ini에 저장)
+    /// 노선 준비 끝 (원본 【6-20】 "노선 초기화 완료"): 노선 목록과 그중 기록할 노선, 모두 (ID, 이름) 노선 번호 순.
+    /// 선택에서 목록에 없는 노선은 빠졌다 (원본은 이것을 ini에 저장). `types`: 노선 ID → 종류 코드 (D085)
     RoutesReady {
         list: Vec<(String, String)>,
         selected: Vec<(String, String)>,
+        types: HashMap<String, String>,
     },
     /// 기록을 시작했다: 실시간 파일, 갱신 주기(초). 화면은 절전 안내도 함께 찍는다 (D044)
     Started {
@@ -216,6 +218,7 @@ impl Session {
                 self.send(Update::RoutesReady {
                     list: self.judge.route_list().to_vec(),
                     selected,
+                    types: self.judge.route_types().clone(),
                 });
             }
             Command::ApiStats => self.send(Update::ApiStats {

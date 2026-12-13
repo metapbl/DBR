@@ -253,6 +253,7 @@ mod tests {
             Update::RoutesReady {
                 list: Vec::new(),
                 selected: Vec::new(),
+                types: HashMap::new(),
             },
             Update::Started {
                 path: PathBuf::from("대진여객운행기록_20261209_100000.xlsx"),

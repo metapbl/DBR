@@ -105,6 +105,8 @@ impl Route {
 #[derive(Debug)]
 pub struct Judge {
     route_list: Vec<(String, String)>,
+    /// 노선 ID → 검색 응답의 노선 종류 코드 (`routeType`, 노선 목록 묶음 D085)
+    route_types: HashMap<String, String>,
     routes: Vec<Route>,
     /// (도착이면 true, 노선 ID, 차량번호) → 마지막 기록 시각 (30분 중복 방지)
     last_logs: HashMap<(bool, String, String), NaiveDateTime>,
@@ -121,6 +123,7 @@ impl Judge {
     pub fn new(now: NaiveDateTime) -> Self {
         Self {
             route_list: Vec::new(),
+            route_types: HashMap::new(),
             routes: Vec::new(),
             last_logs: HashMap::new(),
             departed: HashMap::new(),
@@ -130,10 +133,16 @@ impl Judge {
         }
     }
 
-    /// 노선 검색으로 찾은 대진여객 노선 (ID, 이름), 노선 번호 순 ([노선 선택] 메뉴).
+    /// 노선 검색으로 찾은 대진여객 노선 (ID, 이름), 노선 번호 순 (화면 노선 목록).
     #[must_use]
     pub fn route_list(&self) -> &[(String, String)] {
         &self.route_list
+    }
+
+    /// 노선 ID → 검색 응답의 노선 종류 코드. 응답에 없던 노선은 빠져 있다.
+    #[must_use]
+    pub fn route_types(&self) -> &HashMap<String, String> {
+        &self.route_types
     }
 
     /// 판정하는 노선들.
@@ -171,6 +180,10 @@ impl Judge {
                     .unwrap_or(id)
                     .trim()
                     .to_owned();
+                let rtype = text(it, "routeType").trim();
+                if !rtype.is_empty() {
+                    self.route_types.insert(id.to_owned(), rtype.to_owned());
+                }
                 // 같은 ID가 다시 나오면 이름만 바꾸고 자리는 처음 것 (원본 dict)
                 match found.iter_mut().find(|(r, _)| r == id) {
                     Some(entry) => entry.1 = name,
