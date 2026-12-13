@@ -1030,27 +1030,50 @@ impl App {
             });
     }
 
+    /// 노선 한 줄 (D085·D089): 체크한 노선은 속찬 점·굵은 이름, 안 한 노선은 빈 점·흐린 이름,
+    /// 지금 지도로 보는 노선은 줄 전체 배경. 체크 상자·점·이름은 줄 가운데에 맞춘다
     fn route_row(&mut self, ui: &mut Ui, id: &str, name: &str, unlocked: bool) {
         let checked = self.config.selected.iter().any(|(i, _)| i == id);
-        ui.horizontal(|ui| {
+        let on = checked && self.map_route.as_deref() == Some(name);
+        let h = ui.spacing().interact_size.y;
+        let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), h));
+        // 줄 전체를 먼저 등록해 체크 상자(나중에 등록)가 제 자리의 클릭을 가져간다
+        let row = ui.interact(
+            rect,
+            ui.scope_id().with(("route_row", id)),
+            egui::Sense::click(),
+        );
+        let fill = if on {
+            ui.visuals().selection.bg_fill
+        } else if checked && row.hovered() {
+            ui.visuals().widgets.hovered.weak_bg_fill
+        } else {
+            Color32::TRANSPARENT
+        };
+        ui.painter().rect_filled(rect, 4.0, fill);
+        let text = ui.visuals().text_color();
+        let weak = ui.visuals().weak_text_color();
+        ui.allocate_ui_with_layout(rect.size(), Layout::left_to_right(Align::Center), |ui| {
             let check = ui.add_enabled_ui(unlocked, |ui| tick(ui, checked, "", false));
             if check.inner.clicked() {
                 self.check_route(id, name, !checked);
             }
             let (dot, _) = ui.allocate_exact_size(egui::vec2(DOT, DOT), egui::Sense::hover());
-            let rtype = self.route_types.get(id).map_or("", String::as_str);
-            // 테두리: 노선 색의 대비가 3:1에 못 미쳐도 점이 배경과 갈리게 (D050)
-            let ring = Stroke::new(1.0, ui.visuals().text_color());
-            ui.painter()
-                .circle(dot.center(), DOT / 2.0, map::route_color(rtype), ring);
-            let on = checked && self.map_route.as_deref() == Some(name);
-            let row = ui
-                .add_enabled(checked, egui::Button::selectable(on, name))
-                .on_disabled_hover_text("체크하면 기록하고 지도를 볼 수 있습니다");
-            if row.clicked() && !on {
-                self.map_route = Some(name.to_owned());
-                self.pinned = None;
+            let color = map::route_color(self.route_types.get(id).map_or("", String::as_str));
+            if checked {
+                // 테두리: 노선 색의 대비가 3:1에 못 미쳐도 점이 배경과 갈리게 (D050)
+                ui.painter()
+                    .circle(dot.center(), DOT / 2.0, color, Stroke::new(1.0, text));
+            } else {
+                ui.painter()
+                    .circle_stroke(dot.center(), DOT / 2.0 - 0.75, Stroke::new(1.5, color));
             }
+            let label = if checked {
+                RichText::new(name).strong().color(text)
+            } else {
+                RichText::new(name).color(weak)
+            };
+            ui.add(egui::Label::new(label).selectable(false));
             if self.recording()
                 && checked
                 && let Some(m) = self.maps.get(name)
@@ -1060,6 +1083,12 @@ impl App {
                 });
             }
         });
+        if !checked {
+            row.on_hover_text("체크하면 기록하고 지도를 볼 수 있습니다");
+        } else if row.clicked() && !on {
+            self.map_route = Some(name.to_owned());
+            self.pinned = None;
+        }
     }
 
     /// 체크한 노선이 없을 때 지도 자리: 종류별 노선 카드, 누르면 체크 (D085)
