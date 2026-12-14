@@ -943,7 +943,7 @@ pub fn show(ui: &mut Ui, map: &RouteMap, icons: &Icons, pinned: &mut Option<Stri
     arrival_table(ui, map, &placed);
 }
 
-/// 지도 머리 줄 왼쪽 (D076): 노선 색 막대, 큰 노선 이름과 종류 배지, 아래 줄에 굵은 숫자 정보
+/// 지도 머리 줄 (D076·D085): 노선 색 막대, 큰 노선 이름과 종류 배지, 같은 줄에 굵은 숫자 정보
 pub fn header(ui: &mut Ui, map: &RouteMap) {
     let route = &map.route;
     let color = route_color(&route.rtype);

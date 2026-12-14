@@ -645,11 +645,13 @@ fn spans(ui: &mut Ui, parts: &[Span]) {
 pub fn corner(ui: &mut Ui) {
     ui.spacing_mut().item_spacing.x = 0.0;
     ui.style_mut().override_text_style = Some(TextStyle::Small);
+    // 메뉴와 겨루지 않게 흐린 글자색, 링크는 링크 색 그대로 (D091)
+    let weak = ui.visuals().weak_text_color();
     ui.add_space(8.0);
-    ui.label(CORNER_END);
+    ui.label(egui::RichText::new(CORNER_END).color(weak));
     for part in CORNER.iter().rev() {
         match part {
-            Text(t) => ui.label(*t),
+            Text(t) => ui.label(egui::RichText::new(*t).color(weak)),
             Link(t, url) => ui.hyperlink_to(*t, *url),
         };
     }

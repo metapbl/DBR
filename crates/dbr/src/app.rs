@@ -65,6 +65,8 @@ const FOLDED_W: f32 = 36.0;
 
 /// 창 최소 크기 (D088): 노선 목록·지도 몫·기록 표 최소 폭이 들어가고, 1366×768 화면에 들어간다
 pub const MIN_WINDOW: [f32; 2] = [1100.0, 680.0];
+/// 로그 칸 아래 여백 (D091)
+const LOG_BOTTOM: f32 = 8.0;
 /// 기록 표가 비켜 줘야 하는 지도 몫 (D088)
 const CENTER_MIN: f32 = 600.0;
 const RECORDS_MIN: f32 = 360.0;
@@ -1270,14 +1272,17 @@ impl App {
             });
         });
         if self.log_open {
-            let row = ui.text_style_height(&TextStyle::Monospace);
+            // 다른 화면과 같은 글꼴 (D091)
+            let row = ui.text_style_height(&TextStyle::Small);
             let lines: Vec<&str> = self.log.lines().collect();
+            // 마지막 줄이 창 아래 가장자리에 붙지 않게 아래 여백 (D091)
             ScrollArea::vertical()
                 .auto_shrink(false)
+                .max_height(ui.available_height() - LOG_BOTTOM)
                 .stick_to_bottom(true)
                 .show_rows(ui, row, lines.len(), |ui, range| {
                     for line in &lines[range] {
-                        ui.label(RichText::new(*line).monospace());
+                        ui.label(RichText::new(*line).small());
                     }
                 });
         }
