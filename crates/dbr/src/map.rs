@@ -906,7 +906,8 @@ pub fn show(ui: &mut Ui, map: &RouteMap, icons: &Icons, pinned: &mut Option<Stri
     let stations = &route.stations;
     let n = stations.len();
     let view = ui.available_size();
-    let map_h = (view.y - TABLE_H).max(CELL_H);
+    // 도착 예정 표는 OS 텍스트 크기만큼 커진다 (D090)
+    let map_h = (view.y - TABLE_H * crate::app::text_k(ui)).max(CELL_H);
     let layout = fill(grid(n, view.x, map_h), n, map_h);
     let rows = n.div_ceil(layout.per_row).max(1);
     let total_w = PAD_X * 2.0 + f(layout.per_row - 1) * layout.cell_w + 20.0;
@@ -1015,15 +1016,17 @@ fn badge(ui: &mut Ui, word: &str, color: Color32) {
 
 /// 종점 도착 예정 표 (원본 【4-15】, 글자는 9pt 이상 F11)
 fn arrival_table(ui: &mut Ui, map: &RouteMap, placed: &[Placed]) {
-    let cols = arrivals(placed, &map.buses, ui.available_width());
-    ui.allocate_ui(vec2(ui.available_width(), TABLE_H), |ui| {
+    // 열 수는 100% 기준 폭으로 세고, 그리는 폭은 텍스트 크기만큼 키운다 (D090)
+    let k = crate::app::text_k(ui);
+    let cols = arrivals(placed, &map.buses, ui.available_width() / k);
+    ui.allocate_ui(vec2(ui.available_width(), TABLE_H * k), |ui| {
         if cols.is_empty() {
             return;
         }
         // 머리글 줄(버스 번호)과 남은 시간 줄, 열 사이 선 (D073)
         ui.spacing_mut().item_spacing.y = 0.0;
-        let widths: Vec<f32> = std::iter::once(160.0)
-            .chain(cols.iter().map(|_| ARRIVAL_W))
+        let widths: Vec<f32> = std::iter::once(160.0 * k)
+            .chain(cols.iter().map(|_| ARRIVAL_W * k))
             .collect();
         let head = std::iter::once(RichText::new("종점 도착 예정 버스 번호").strong())
             .chain(cols.iter().map(|&i| {

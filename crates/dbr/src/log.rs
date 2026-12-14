@@ -145,11 +145,15 @@ pub struct Log {
 
 impl Log {
     pub fn push(&mut self, time: NaiveTime, text: &str) {
+        self.push_plain(&format!("[{}] {text}", time.format("%H:%M:%S")));
+    }
+
+    /// 시각 없는 줄 (늘 해당하는 안내)
+    pub fn push_plain(&mut self, text: &str) {
         if self.lines.len() == MAX_LINES {
             self.lines.pop_front();
         }
-        self.lines
-            .push_back(format!("[{}] {text}", time.format("%H:%M:%S")));
+        self.lines.push_back(text.to_owned());
     }
 
     /// 알림을 로그에 쓴다. 같은 노선의 `Skipped`가 이어지면 처음 한 번만, 그 노선 응답이 다시 오면

@@ -35,6 +35,8 @@ use crate::theme::{self, System};
 
 /// 가장 작은 글자 크기: 9pt (96dpi에서 12px, F11)
 pub const MIN_TEXT: f32 = 12.0;
+/// 본문·단추 글자 크기 (OS 텍스트 크기 100%일 때)
+const BODY: f32 = 13.5;
 
 /// 메뉴 항목 (F11 메뉴 재편, D049). 기록 중이면 [기록]의 앞 두 항목은 "기록 중지"·"예약 기록 중지".
 /// 노선 고르기는 메뉴가 아니라 지도 왼쪽 노선 목록이다 (D085).
@@ -69,8 +71,8 @@ const RECORDS_MIN: f32 = 360.0;
 /// 기록 표 처음 폭
 const RECORDS_W: f32 = 560.0;
 
-/// 기록 시작 때 안내 (D044·D088): 막는 것과 못 막는 것, 그래서 하지 말 것
-const SLEEP_NOTE: &str = "기록 중 자동 절전은 프로그램이 막습니다. 그러나 노트북 덮개를 닫거나 직접 절전을 클릭하지 마세요.";
+/// 기록 시작 때 안내 (D044·D088·D090): 막는 것과 못 막는 것, 그래서 하지 말 것
+const SLEEP_NOTE: &str = "(주의) 기록 중 자동 절전은 프로그램이 차단하지만, 노트북 덮개를 닫거나 직접 절전모드를 실행하면 그동안 기록되지 않습니다.";
 
 const RECORD_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::R);
 const FOLDER_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
@@ -335,11 +337,12 @@ impl App {
             f
         });
         ctx.set_fonts(fonts);
-        ctx.all_styles_mut(|s| s.text_styles = text_styles());
+        let scale = os_text_scale();
         for theme in [egui::Theme::Light, egui::Theme::Dark] {
             ctx.set_visuals_of(theme, arche_visuals(theme));
         }
         ctx.all_styles_mut(arche_sizes);
+        ctx.all_styles_mut(|s| text_scale(s, scale));
         ctx.set_theme(theme_preference(config.theme));
 
         let (tx, updates) = mpsc::channel();
@@ -706,7 +709,7 @@ impl App {
         self.help_dialog(ctx);
         if let Some(text) = &self.notice {
             let response = dialogs::modal(ctx, "notice").show(ctx, |ui| {
-                ui.set_max_width(420.0);
+                ui.set_max_width(420.0 * text_k(ui));
                 let close = dialogs::title_bar(ui, "알림");
                 ui.label(text);
                 ui.add(dialogs::keyed("확인", "Enter")).clicked() || dialogs::enter(ui) || close
@@ -894,7 +897,8 @@ impl App {
         {
             Ok(awake) => {
                 self.awake = Some(awake);
-                self.note(SLEEP_NOTE);
+                // 그 순간의 일이 아니라 늘 해당하는 안내라 시각 없이 (D090)
+                self.log.push_plain(SLEEP_NOTE);
             }
             Err(e) => self.note(&format!(
                 "[경고] 절전 방지를 걸지 못했습니다: {e} — 기록이 끝날 때까지 PC 절전 설정을 \"안 함\"으로 두세요."
@@ -981,7 +985,7 @@ impl App {
         if !self.routes_open {
             Panel::left("routes_folded")
                 .resizable(false)
-                .exact_size(FOLDED_W)
+                .exact_size(FOLDED_W * text_k(ui))
                 .show(ui, |ui| {
                     if ui
                         .small_button("▶")
@@ -995,7 +999,7 @@ impl App {
         }
         Panel::left("routes")
             .resizable(false)
-            .exact_size(ROUTES_W)
+            .exact_size(ROUTES_W * text_k(ui))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.strong("노선 목록");
@@ -1058,15 +1062,16 @@ impl App {
             if check.inner.clicked() {
                 self.check_route(id, name, !checked);
             }
-            let (dot, _) = ui.allocate_exact_size(egui::vec2(DOT, DOT), egui::Sense::hover());
+            let d = DOT * text_k(ui);
+            let (dot, _) = ui.allocate_exact_size(egui::vec2(d, d), egui::Sense::hover());
             let color = map::route_color(self.route_types.get(id).map_or("", String::as_str));
             if checked {
                 // 테두리: 노선 색의 대비가 3:1에 못 미쳐도 점이 배경과 갈리게 (D050)
                 ui.painter()
-                    .circle(dot.center(), DOT / 2.0, color, Stroke::new(1.0, text));
+                    .circle(dot.center(), d / 2.0, color, Stroke::new(1.0, text));
             } else {
                 ui.painter()
-                    .circle_stroke(dot.center(), DOT / 2.0 - 0.75, Stroke::new(1.5, color));
+                    .circle_stroke(dot.center(), d / 2.0 - 0.75, Stroke::new(1.5, color));
             }
             let label = if checked {
                 RichText::new(name).strong().color(text)
@@ -1111,8 +1116,9 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 for (id, name) in routes {
                     let rtype = self.route_types.get(id).map_or("", String::as_str);
-                    let card = egui::Button::new(RichText::new(name).size(18.0).strong())
-                        .min_size(egui::vec2(110.0, 48.0))
+                    let k = text_k(ui);
+                    let card = egui::Button::new(RichText::new(name).size(18.0 * k).strong())
+                        .min_size(egui::vec2(110.0 * k, 48.0 * k))
                         .stroke(Stroke::new(2.0, map::route_color(rtype)));
                     if ui.add_enabled(unlocked, card).clicked() {
                         self.check_route(id, name, true);
@@ -1176,18 +1182,21 @@ impl App {
         if ui.button(MENU_SETTINGS[1]).clicked() {
             self.interval_dialog = Some(IntervalDialog::new(self.config.refresh_interval));
         }
-        if ui.button(MENU_SETTINGS[2]).clicked() {
+        // 체크한 노선이 없으면 정할 노선이 없다: 잠근다 (D090)
+        let rules = ui
+            .add_enabled(
+                !self.config.selected.is_empty(),
+                egui::Button::new(MENU_SETTINGS[2]),
+            )
+            .on_disabled_hover_text("왼쪽 노선 목록에서 노선을 먼저 체크하세요");
+        if rules.clicked() {
             let names: Vec<String> = self
                 .config
                 .selected
                 .iter()
                 .map(|(_, n)| n.clone())
                 .collect();
-            if names.is_empty() {
-                self.notice = Some("왼쪽 노선 목록에서 노선을 먼저 체크해주세요.".into());
-            } else {
-                self.rules_dialog = Some(RulesDialog::new(&names, &self.config.rules));
-            }
+            self.rules_dialog = Some(RulesDialog::new(&names, &self.config.rules));
         }
         // 테마는 위 설정들과 같은 묶음 (D075)
         ui.menu_button(MENU_SETTINGS[5], |ui| {
@@ -1254,8 +1263,9 @@ impl App {
                     if ui.small_button("파일열기").clicked() {
                         self.open(&path, false);
                     }
-                    ui.add(egui::Label::new(path.display().to_string()).truncate());
-                    ui.label("현재 기록 중인 파일 :");
+                    // 머리말과 경로를 한 라벨로: 좁으면 함께 줄여 왼쪽 상태 글과 겹치지 않는다
+                    let text = format!("현재 기록 중인 파일 : {}", path.display());
+                    ui.add(egui::Label::new(text).truncate());
                 }
             });
         });
@@ -1514,7 +1524,8 @@ fn record_table(ui: &mut Ui, id: &str, title: &str, rows: &[Row]) {
         ui.style_mut().override_text_style = Some(TextStyle::Small);
         ui.spacing_mut().item_spacing.y = 0.0;
         let row_h = ui.text_style_height(&TextStyle::Small) + 6.0;
-        let widths = [130.0, 72.0, 86.0];
+        let k = text_k(ui);
+        let widths = [130.0 * k, 72.0 * k, 86.0 * k];
         let head = ["시각", "노선", "차량번호", "상태"].map(|t| RichText::new(t).strong());
         table_row(ui, row_h, &widths, head.to_vec(), true, false);
         if rows.is_empty() {
@@ -1703,15 +1714,63 @@ fn theme_preference(theme: Theme) -> ThemePreference {
 }
 
 /// 글자 크기: 모두 [`MIN_TEXT`] 이상 (F11 "9pt 이상")
-fn text_styles() -> BTreeMap<TextStyle, FontId> {
+/// 글자 크기, `scale`은 OS 텍스트 크기 배율 (D018·D090). 지도 글자는 원 크기를 따르므로 여기 없다
+fn text_styles(scale: f32) -> BTreeMap<TextStyle, FontId> {
     [
-        (TextStyle::Small, FontId::proportional(MIN_TEXT)),
-        (TextStyle::Body, FontId::proportional(13.5)),
-        (TextStyle::Button, FontId::proportional(13.5)),
-        (TextStyle::Heading, FontId::proportional(18.0)),
-        (TextStyle::Monospace, FontId::monospace(MIN_TEXT)),
+        (TextStyle::Small, FontId::proportional(MIN_TEXT * scale)),
+        (TextStyle::Body, FontId::proportional(BODY * scale)),
+        (TextStyle::Button, FontId::proportional(BODY * scale)),
+        (TextStyle::Heading, FontId::proportional(18.0 * scale)),
+        (TextStyle::Monospace, FontId::monospace(MIN_TEXT * scale)),
     ]
     .into()
+}
+
+/// 글자 크기와 함께 체크 상자·줄 높이도 키운다 (D090)
+fn text_scale(style: &mut egui::Style, scale: f32) {
+    style.text_styles = text_styles(scale);
+    style.spacing.icon_width *= scale;
+    style.spacing.icon_width_inner *= scale;
+    style.spacing.interact_size.y *= scale;
+}
+
+/// 지금 글자 배율: 글자에 맞춰 정한 폭(노선 목록·기록 표·입력 칸)에 곱한다 (D090)
+pub fn text_k(ui: &Ui) -> f32 {
+    TextStyle::Body.resolve(ui.style()).size / BODY
+}
+
+/// Windows 접근성 텍스트 크기(100~225%)를 배율로. 다른 OS·읽기 실패는 1 (D018·D090).
+/// 실행할 때 한 번 읽는다: 실행 중에 바꾸면 다시 켜야 반영된다
+fn os_text_scale() -> f32 {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        // 콘솔 창을 띄우지 않는다
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let out = std::process::Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Accessibility",
+                "/v",
+                "TextScaleFactor",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        if let Ok(out) = out
+            && let Some(k) = parse_text_scale(&String::from_utf8_lossy(&out.stdout))
+        {
+            return k;
+        }
+    }
+    1.0
+}
+
+/// `reg query` 출력의 `TextScaleFactor    REG_DWORD    0x96` 줄에서 배율 (1~2.25)
+fn parse_text_scale(out: &str) -> Option<f32> {
+    let line = out.lines().find(|l| l.contains("TextScaleFactor"))?;
+    let hex = line.split_whitespace().last()?.strip_prefix("0x")?;
+    let percent = u16::from_str_radix(hex, 16).ok()?;
+    Some((f32::from(percent) / 100.0).clamp(1.0, 2.25))
 }
 
 /// OS UI 글꼴 파일 후보 (D058): (라틴, 한글). 앞의 것부터 쓴다.
@@ -2026,8 +2085,24 @@ mod tests {
     }
 
     #[test]
+    fn app_text_scale_follows_windows_text_size() {
+        // reg query 출력에서 접근성 텍스트 크기(%)를 읽는다 (D018·D090)
+        let out = "KEY\r\n    TextScaleFactor    REG_DWORD    0x96\r\n";
+        assert_eq!(parse_text_scale(out), Some(1.5));
+        assert_eq!(
+            parse_text_scale("    TextScaleFactor    REG_DWORD    0x12c"),
+            Some(2.25)
+        );
+        assert_eq!(parse_text_scale(""), None);
+        // 글자만 키운다
+        let big = text_styles(1.5);
+        assert!((big[&TextStyle::Body].size - BODY * 1.5).abs() < f32::EPSILON);
+        assert!((big[&TextStyle::Small].size - MIN_TEXT * 1.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
     fn app_text_is_at_least_9pt() {
-        for (style, font) in text_styles() {
+        for (style, font) in text_styles(1.0) {
             assert!(font.size >= MIN_TEXT, "{style:?} {}", font.size);
         }
         assert!((MIN_TEXT - 9.0 * 96.0 / 72.0).abs() < f32::EPSILON);

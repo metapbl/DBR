@@ -84,7 +84,7 @@ impl KeyDialog {
         let mut action = KeyAction::None;
         let busy = matches!(self.status, Status::Checking | Status::Saving);
         let response = modal(ctx, "key_dialog").show(ctx, |ui| {
-            ui.set_width(560.0);
+            ui.set_width(560.0 * crate::app::text_k(ui));
             let row = ui.horizontal(|ui| {
                 heading(ui, "인증키 입력");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -329,7 +329,7 @@ impl IntervalDialog {
     pub fn show(&mut self, ctx: &egui::Context) -> Outcome<u64> {
         let mut pressed = None;
         let response = modal(ctx, "interval_dialog").show(ctx, |ui| {
-            ui.set_width(300.0);
+            ui.set_width(300.0 * crate::app::text_k(ui));
             if title_bar(ui, "갱신주기 설정") {
                 pressed = Some(false);
             }
@@ -390,7 +390,7 @@ impl ScheduleDialog {
         };
         let mut pressed = None;
         let response = modal(ctx, "schedule_dialog").show(ctx, |ui| {
-            ui.set_width(340.0);
+            ui.set_width(340.0 * crate::app::text_k(ui));
             if title_bar(ui, title) {
                 pressed = Some(false);
             }
@@ -406,7 +406,7 @@ impl ScheduleDialog {
                 ]) {
                     ui.add(
                         TextEdit::singleline(text)
-                            .desired_width(width)
+                            .desired_width(width * crate::app::text_k(ui))
                             .align(Align2::CENTER_CENTER),
                     );
                     ui.label(unit);
@@ -455,7 +455,7 @@ impl RulesDialog {
     pub fn show(&mut self, ctx: &egui::Context) -> Outcome<Vec<(String, usize, usize)>> {
         let mut pressed = None;
         let response = modal(ctx, "rules_dialog").show(ctx, |ui| {
-            ui.set_width(480.0);
+            ui.set_width(480.0 * crate::app::text_k(ui));
             if title_bar(ui, "운행 횟수 · 교대 설정") {
                 pressed = Some(false);
             }
@@ -507,7 +507,7 @@ impl RulesDialog {
 pub fn confirm(ctx: &egui::Context, title: &str, text: &str) -> Option<bool> {
     let mut answer = None;
     let response = modal(ctx, "confirm").show(ctx, |ui| {
-        ui.set_max_width(420.0);
+        ui.set_max_width(420.0 * crate::app::text_k(ui));
         if title_bar(ui, title) {
             answer = Some(false);
         }
@@ -664,7 +664,7 @@ pub fn program_info(
 ) -> bool {
     let mut licenses = false;
     let response = modal(ctx, "program_info").show(ctx, |ui| {
-        ui.set_width(660.0);
+        ui.set_width(660.0 * crate::app::text_k(ui));
         let title = format!(
             "대진여객 버스 운행기록 수집 프로그램 v{}",
             env!("CARGO_PKG_VERSION")
@@ -763,7 +763,7 @@ pub fn count(n: u32) -> String {
 pub fn api_status(ctx: &egui::Context, stats: Option<&([u32; 5], [u32; 5])>) -> bool {
     let mut open = true;
     let response = modal(ctx, "api_status").show(ctx, |ui| {
-        ui.set_width(750.0);
+        ui.set_width(750.0 * crate::app::text_k(ui));
         if title_bar(ui, "API 현황") {
             open = false;
         }
