@@ -1,9 +1,10 @@
 //! 운행 판정 (원본 【6-19】 노선 준비, 【6-34】 `_process_routes`, 【6-35】 `_record`).
 //!
-//! 갱신마다 [`Judge::step`]을 부른다. 출발: 버스의 마지막 정류소가 1~4번째 정류소면 운행시작 (30분 안 중복 없음).
-//! 도착: 운행 중으로 등록된 버스가 종점에 있으면 운행종료. 운행 시간이 끝난 노선은 첫차 5분 전까지 위치를 묻지 않는다.
+//! 갱신마다 [`Judge::step`]을 부른다. 출발: 새 바퀴의 버스를 처음 본 정류소에서 운행시작 (한 바퀴에 한 번, D094).
+//! 도착: 운행 중인 바퀴의 버스가 종점에 있으면 운행종료 (30분 안 중복 없음). 운행 시간이 끝난 노선은 첫차 5분 전까지
+//! 위치를 묻지 않는다.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
 
@@ -78,8 +79,8 @@ pub struct Route {
     pub corp: String,
     /// 정류소 수, 목록을 못 받으면 100 (도착 조회 구간 끝)
     stop_count: usize,
-    /// 1~4번째 정류소 (출발 판정)
-    departs: [Stop; 4],
+    /// 첫 정류소 (로그·지도)
+    first: Stop,
     /// 종점 (도착 판정)
     last: Stop,
     /// 첫차·막차 "HH:MM"
@@ -91,7 +92,7 @@ impl Route {
     /// 첫 정류소 (이름·번호가 비면 "?")
     #[must_use]
     pub fn first_stop(&self) -> &Stop {
-        &self.departs[0]
+        &self.first
     }
 
     /// 종점 (이름·번호가 비면 "?")
@@ -108,10 +109,12 @@ pub struct Judge {
     /// 노선 ID → 검색 응답의 노선 종류 코드 (`routeType`, 노선 목록 묶음 D085)
     route_types: HashMap<String, String>,
     routes: Vec<Route>,
-    /// (도착이면 true, 노선 ID, 차량번호) → 마지막 기록 시각 (30분 중복 방지)
-    last_logs: HashMap<(bool, String, String), NaiveDateTime>,
-    /// 운행 중인 버스 (노선 ID, 차량번호) → 등록·출발 시각
-    departed: HashMap<(String, String), NaiveDateTime>,
+    /// (노선 ID, 차량번호) → 마지막 도착 기록 시각 (30분 중복 방지)
+    last_logs: HashMap<(String, String), NaiveDateTime>,
+    /// (노선 ID, 차량번호) → 바퀴 상태 (D094)
+    trips: HashMap<(String, String), Trip>,
+    /// 위치를 한 번이라도 받은 노선 ID (그때 본 버스는 1번째만 출발, D094)
+    watched: HashSet<String>,
     /// 노선 ID → 위치 조회를 다시 할 시각
     suspend_until: HashMap<String, NaiveDateTime>,
     last_date: NaiveDate,
@@ -126,7 +129,8 @@ impl Judge {
             route_types: HashMap::new(),
             routes: Vec::new(),
             last_logs: HashMap::new(),
-            departed: HashMap::new(),
+            trips: HashMap::new(),
+            watched: HashSet::new(),
             suspend_until: HashMap::new(),
             last_date: now.date(),
             events: Vec::new(),
@@ -290,7 +294,7 @@ impl Judge {
             });
         }
         let at = |i: Option<usize>| i.and_then(|i| stations.get(i));
-        // 1·2번째·종점은 번호가 비어도 "?", 3·4번째는 정류소가 있으면 그대로 (원본과 같게)
+        // 첫 정류소·종점은 이름·번호가 비어도 "?" (원본과 같게)
         let named = |s: Option<&Stop>| Stop {
             name: s.map_or("?", |s| &s.name).to_owned(),
             ars: s
@@ -300,13 +304,6 @@ impl Judge {
                 .to_owned(),
             ..s.cloned().unwrap_or_default()
         };
-        let plain = |s: Option<&Stop>| {
-            s.cloned().unwrap_or(Stop {
-                name: "?".into(),
-                ars: "?".into(),
-                ..Stop::default()
-            })
-        };
         let n = stations.len();
         let route = Route {
             name: name.to_owned(),
@@ -315,12 +312,7 @@ impl Judge {
             length,
             corp,
             stop_count: if n == 0 { 100 } else { n },
-            departs: [
-                named(at(Some(0))),
-                named(at(Some(1))),
-                plain(at(Some(2))),
-                plain(at(Some(3))),
-            ],
+            first: named(at(Some(0))),
             last: named(at(n.checked_sub(1))),
             first_bus,
             last_bus,
@@ -339,7 +331,8 @@ impl Judge {
             api.new_day();
             self.events.push(Event::NewDay);
         }
-        self.departed.retain(|_, t| now - *t < TimeDelta::hours(6));
+        // D030: 6시간 못 본 버스는 잊는다 (원본 운행 중 목록과 같은 시간)
+        self.trips.retain(|_, t| now - t.seen < TimeDelta::hours(6));
         // D030: 30분 지난 중복 방지 기록은 원본에서도 없는 것과 같다
         self.last_logs
             .retain(|_, t| now - *t < TimeDelta::minutes(30));
@@ -369,13 +362,14 @@ impl Judge {
             Reply::NoData => Vec::new(),
             Reply::Items(items) => items,
         };
+        let first_look = self.watched.insert(rid.to_owned());
         if buses.is_empty() {
             self.events.push(Event::MapCleared {
                 route: route.name.clone(),
             });
             self.suspend_if_closed(api, route, now);
         } else {
-            self.departures(route, &buses, now);
+            self.departures(route, &buses, now, first_look);
             // 구간 속도: 지도용 (원본도 판정에는 쓰지 않는다)
             let speeds = match self.fetch(api, Endpoint::Slst, &[("busRouteId", rid)]) {
                 Reply::Items(items) => sect_speeds(&items),
@@ -413,54 +407,73 @@ impl Judge {
                 continue;
             }
             let key = (rid.to_owned(), car.to_owned());
-            if !self.departed.contains_key(&key) {
+            if self.last_logs.contains_key(&key) {
                 continue;
             }
-            let log_key = (true, rid.to_owned(), car.to_owned());
-            if self.last_logs.contains_key(&log_key) {
+            // 열린 바퀴만 도착. 도착하면 바퀴를 닫고 종점에 둔다 (다음 바퀴는 순번이 뒤로 가면, D094)
+            let Some(trip) = self.trips.get_mut(&key).filter(|t| !t.arrived) else {
                 continue;
-            }
+            };
+            *trip = Trip {
+                at: route.stations.len().saturating_sub(1),
+                seen: now,
+                eta: 0,
+                arrived: true,
+            };
             let status = format!("[{}({}) 도착]", route.last.name, route.last.ars);
-            self.record(true, bus, route, &route.last, status, now);
-            self.last_logs.insert(log_key, now);
-            self.departed.remove(&key);
+            let place = format!("{} ({})", route.last.name, route.last.ars);
+            self.record(true, bus, route, place, status, now);
+            self.last_logs.insert(key, now);
         }
     }
 
-    /// 출발 판정 (원본 【6-34】 POS1 버스 있음).
-    fn departures(&mut self, route: &Route, buses: &[Item], now: NaiveDateTime) {
+    /// 출발 판정 (원본 【6-34】 POS1 버스 있음, D094): 새 바퀴의 버스를 처음 본 정류소에서 운행시작.
+    /// `first_look`: 이 노선 위치를 처음 받음. 그때 2번째 이후에 있는 버스는 이미 출발했으므로 출발을 남기지 않고 바퀴만 연다.
+    fn departures(&mut self, route: &Route, buses: &[Item], now: NaiveDateTime, first_look: bool) {
         for bus in buses {
             let (stn, car) = (text(bus, "lastStnId"), text(bus, "plainNo"));
-            if py_int(text(bus, "lastStTm")) <= 0 {
+            let eta = py_int(text(bus, "lastStTm"));
+            if eta <= 0 {
                 continue;
             }
             let key = (route.id.clone(), car.to_owned());
-            self.departed.entry(key.clone()).or_insert(now);
-            let Some(nth) = route
-                .departs
+            let Some(at) = route
+                .stations
                 .iter()
                 .position(|s| !s.id.is_empty() && s.id == stn)
             else {
                 continue;
             };
-            let log_key = (false, route.id.clone(), car.to_owned());
-            if self.last_logs.contains_key(&log_key) {
+            let prev = self.trips.get(&key);
+            let new_trip = prev.is_none_or(|t| t.is_new_trip(at, now));
+            let arrived = !new_trip && prev.is_some_and(|t| t.arrived);
+            self.trips.insert(
+                key,
+                Trip {
+                    at,
+                    seen: now,
+                    eta,
+                    arrived,
+                },
+            );
+            if !new_trip || (first_look && at >= FIRST_LOOK_STOPS) {
                 continue;
             }
-            let stop = &route.departs[nth];
-            let status = if nth == 0 {
-                format!("[{}({}) 출발]", stop.name, stop.ars)
+            let stop = &route.stations[at];
+            let ars = if stop.ars.is_empty() { "?" } else { &stop.ars };
+            let (place, status) = if at == 0 {
+                (
+                    format!("{} ({ars})", stop.name),
+                    format!("[{}({ars}) 출발]", stop.name),
+                )
             } else {
-                format!(
-                    "[{}({}) 출발 - {}번째 정류소 감지]",
-                    stop.name,
-                    stop.ars,
-                    nth + 1
+                // 1번째가 아니면 순번을 붙인다 (D093④·D094)
+                (
+                    format!("{} ({ars}) · {}번째", stop.name, at + 1),
+                    format!("[{}({ars}) 출발 - {}번째 정류소 감지]", stop.name, at + 1),
                 )
             };
-            self.record(false, bus, route, stop, status, now);
-            self.last_logs.insert(log_key, now);
-            self.departed.insert(key, now);
+            self.record(false, bus, route, place, status, now);
         }
     }
 
@@ -519,7 +532,7 @@ impl Judge {
         arrival: bool,
         bus: &Item,
         route: &Route,
-        stop: &Stop,
+        place: String,
         status: String,
         now: NaiveDateTime,
     ) {
@@ -531,7 +544,7 @@ impl Judge {
                 "운행시작"
             }
             .to_owned(),
-            stop: format!("{} ({})", stop.name, stop.ars),
+            stop: place,
             route: route.name.clone(),
             car: text(bus, "plainNo").to_owned(),
         };
@@ -548,6 +561,33 @@ impl Judge {
 }
 
 /// 원본 `findtext(tag) or ""`.
+/// 버스 한 대의 바퀴 상태 (D094).
+#[derive(Debug)]
+struct Trip {
+    /// 마지막으로 본 정류소의 목록 위치 (0부터)
+    at: usize,
+    /// 마지막으로 본 시각
+    seen: NaiveDateTime,
+    /// 그때 종점 도착까지 남은 예상 초 (`lastStTm`)
+    eta: i64,
+    /// 이 바퀴의 도착을 기록함
+    arrived: bool,
+}
+
+/// 노선 위치를 처음 받을 때 출발로 남기는 정류소 수 (1번째만)
+const FIRST_LOOK_STOPS: usize = 1;
+/// 정류소가 이만큼 뒤로 가면 종점을 지난 새 바퀴 (1~2개는 GPS 튐)
+const BACK: usize = 3;
+/// 남은 예상 시간보다 이만큼 더 안 보였다가 나타나면 새 바퀴
+const LATE: TimeDelta = TimeDelta::minutes(30);
+
+impl Trip {
+    /// `at`에서 다시 본 버스가 새 바퀴인가: 순번이 `BACK`개 이상 뒤로 갔거나, 안 보인 시간이 남은 예상 시간+`LATE`보다 길다.
+    fn is_new_trip(&self, at: usize, now: NaiveDateTime) -> bool {
+        at + BACK <= self.at || now - self.seen > TimeDelta::seconds(self.eta) + LATE
+    }
+}
+
 fn text<'a>(item: &'a Item, tag: &str) -> &'a str {
     item.get(tag).map_or("", String::as_str)
 }
@@ -678,7 +718,7 @@ mod tests {
                 .unwrap()
         };
         let mut judge = Judge::new(at(0));
-        let key = |car: &str| (false, "R1".to_owned(), car.to_owned());
+        let key = |car: &str| ("R1".to_owned(), car.to_owned());
         judge.last_logs.insert(key("old"), at(0));
         judge.last_logs.insert(key("new"), at(1));
         let mut api = Client::new("http://127.0.0.1:9", "", "", crate::api::TIMEOUT);

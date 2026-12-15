@@ -232,10 +232,23 @@ fn replay_matches_python() {
         File::open(fixture("capture_20261209_141955.expected.json")).unwrap(),
     )
     .unwrap();
+    // D094: 켰을 때 2번째 이후에 있던 버스는 출발이 없다. 파이썬판의 그 행(켤 때 2~4번째 3대)을 빼고,
+    // 순번 글자를 지우면 같다
+    let mut cars = std::collections::HashSet::new();
+    let (expected, dropped): (Vec<[String; 5]>, Vec<[String; 5]>) =
+        expected.into_iter().partition(|e| {
+            let first = cars.insert((e[3].clone(), e[4].clone()));
+            !(first && e[1] == "운행시작" && got.iter().all(|g| g.car != e[4] || g.time != e[0]))
+        });
+    assert_eq!(dropped.len(), 3);
     let got: Vec<[String; 5]> = got
         .into_iter()
-        .map(|r| [r.time, r.kind, r.stop, r.route, r.car])
+        .map(|r| {
+            let stop = r.stop.split(" · ").next().unwrap().to_owned();
+            [r.time, r.kind, stop, r.route, r.car]
+        })
         .collect();
+    assert_eq!(got.len(), 150);
     assert_eq!(got.len(), expected.len());
     for (i, (g, e)) in got.iter().zip(&expected).enumerate() {
         assert_eq!(g, e, "{i}번째 행");
@@ -636,14 +649,15 @@ fn departure_arrival_and_missing_data_time() {
     let mut client = server.client();
     let mut judge = Judge::new(at(14, 0));
     init(&server, &mut client, &mut judge, &[("R1", "가")]);
+    look_once(&server, &mut client, &mut judge);
     server.expect(vec![
-        // 서울1: 2번째 정류소, dataTm 없음 → 지금 시각 / 서울3: 출발 정류소가 아니어도 운행 중으로 등록
+        // 서울1: 2번째 정류소, dataTm 없음 → 지금 시각 / 서울3: 처음 본 5번째 정류소에서 출발 (D094)
         pos1(
             "R1",
             &[("서울1", "ST2", ""), ("서울3", "ST5", "20261209135900")],
         ),
         slst("R1"),
-        // 서울3은 종점 도착, 서울9는 운행 중으로 등록되지 않아 기록 안 함
+        // 서울3은 종점 도착, 서울9는 본 적 없는 바퀴라 기록 안 함
         pos2(
             "R1",
             &[
@@ -660,9 +674,16 @@ fn departure_arrival_and_missing_data_time() {
             rec(
                 "2026-12-09 14:00:00",
                 "운행시작",
-                "B (01002)",
+                "B (01002) · 2번째",
                 "가",
                 "서울1"
+            ),
+            rec(
+                "2026-12-09 13:59:00",
+                "운행시작",
+                "E (01005) · 5번째",
+                "가",
+                "서울3"
             ),
             rec(
                 "2026-12-09 14:00:30",
@@ -756,24 +777,167 @@ fn broken_pos2(rid: &str) -> Call {
     )
 }
 
+/// 버스: (차량번호, 마지막 정류소 ID, 종점까지 남은 분)
+fn pos1_eta(rid: &str, list: &[(&str, &str, i64)]) -> Call {
+    let secs: Vec<String> = list.iter().map(|(_, _, m)| (m * 60).to_string()).collect();
+    let items: Vec<Vec<(&str, &str)>> = list
+        .iter()
+        .zip(&secs)
+        .map(|((car, stn, _), s)| {
+            vec![
+                ("plainNo", *car),
+                ("lastStnId", *stn),
+                ("lastStTm", s.as_str()),
+                ("dataTm", ""),
+            ]
+        })
+        .collect();
+    call(
+        "/buspos/getBusPosByRtid",
+        &[("busRouteId", rid)],
+        ok(&items),
+    )
+}
+
+/// 첫 갱신: 노선 위치를 처음 받는다 (그때 본 버스는 1번째만 출발, D094). 서울0이 1번째에 있다.
+fn look_once(server: &Server, client: &mut Client, judge: &mut Judge) {
+    server.expect(vec![
+        pos1("R1", &[("서울0", "ST1", "")]),
+        slst("R1"),
+        pos2("R1", &[]),
+    ]);
+    let got = records(&judge.step(client, at(13, 50)));
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].car, "서울0");
+    server.check("첫 갱신");
+}
+
+/// 서울1 한 대를 차례로 보며 기록된 (시각, 정류소)를 모은다. 정류소가 `ST6`이면 POS2 종점 도착.
+fn trip_records(steps: &[((u32, u32), &str, i64)]) -> Vec<(String, String, String)> {
+    let server = Server::start();
+    let mut client = server.client();
+    let mut judge = Judge::new(at(14, 0));
+    init(&server, &mut client, &mut judge, &[("R1", "가")]);
+    look_once(&server, &mut client, &mut judge);
+    let mut got = Vec::new();
+    for &((h, m), stn, eta) in steps {
+        let arrive = stn == "ST6";
+        // 종점이면 POS1에 버스가 없어 지도용 정류소 조회도 없다
+        server.expect(if arrive {
+            vec![pos1_eta("R1", &[]), pos2("R1", &[("서울1", "ST6", "")])]
+        } else {
+            vec![
+                pos1_eta("R1", &[("서울1", stn, eta)]),
+                slst("R1"),
+                pos2("R1", &[]),
+            ]
+        });
+        got.extend(
+            records(&judge.step(&mut client, at(h, m)))
+                .into_iter()
+                .map(|r| (r.time[11..16].to_owned(), r.kind, r.stop)),
+        );
+        server.check("갱신");
+    }
+    got
+}
+
+fn row(time: &str, kind: &str, stop: &str) -> (String, String, String) {
+    (time.into(), kind.into(), stop.into())
+}
+
 #[test]
-fn same_departure_is_recorded_again_after_30_minutes() {
+fn departure_once_per_trip_from_first_seen_stop() {
+    // 3번째에서 처음 봄 → 출발 1건, 앞으로 가거나 1개 뒤로 튀어도 같은 바퀴, 도착 뒤 1번째 → 새 바퀴
+    let got = trip_records(&[
+        ((14, 0), "ST3", 60),
+        ((14, 1), "ST4", 59),
+        ((14, 2), "ST3", 58),
+        ((14, 50), "ST5", 5),
+        ((14, 55), "ST6", 0),
+        ((15, 0), "ST1", 60),
+    ]);
+    assert_eq!(
+        got,
+        [
+            row("14:00", "운행시작", "C (01003) · 3번째"),
+            row("14:55", "운행종료", "F (01006)"),
+            row("15:00", "운행시작", "A (01001)"),
+        ]
+    );
+}
+
+#[test]
+fn bus_already_running_at_first_look_has_no_departure() {
+    // 처음 받은 위치: 6번째의 서울1은 출발 없이 바퀴만 열려 도착은 남는다.
+    // 다음 갱신에 새로 나타난 서울2는 6번째여도 출발 (D094). 2~5번째도 6번째와 같다 (첫 시험의 서울3)
     let server = Server::start();
     let mut client = server.client();
     let mut judge = Judge::new(at(14, 0));
     init(&server, &mut client, &mut judge, &[("R1", "가")]);
     let mut got = Vec::new();
-    for (h, m) in [(14, 0), (14, 10), (14, 29), (14, 30)] {
+    for (m, car, arrived) in [
+        (0, "서울1", &[][..]),
+        (1, "서울2", &[("서울1", "ST6", "")][..]),
+    ] {
         server.expect(vec![
-            pos1("R1", &[("서울1", "ST1", "")]),
+            pos1_eta("R1", &[(car, "ST6", 1)]),
             slst("R1"),
-            pos2("R1", &[]),
+            pos2("R1", arrived),
         ]);
-        got.extend(records(&judge.step(&mut client, at(h, m))));
+        got.extend(
+            records(&judge.step(&mut client, at(14, m)))
+                .into_iter()
+                .map(|r| (r.time[11..16].to_owned(), r.kind, r.stop, r.car)),
+        );
         server.check("갱신");
     }
-    let times: Vec<&str> = got.iter().map(|r| r.time.as_str()).collect();
-    assert_eq!(times, ["2026-12-09 14:00:00", "2026-12-09 14:30:00"]);
+    let row = |t: &str, k: &str, s: &str, c: &str| (t.into(), k.into(), s.into(), c.into());
+    assert_eq!(
+        got,
+        [
+            row("14:01", "운행시작", "F (01006) · 6번째", "서울2"),
+            row("14:01", "운행종료", "F (01006)", "서울1"),
+        ]
+    );
+}
+
+#[test]
+fn bus_waiting_at_first_stop_departs_once() {
+    let got = trip_records(&[
+        ((14, 0), "ST1", 60),
+        ((14, 20), "ST1", 60),
+        ((14, 40), "ST1", 60),
+    ]);
+    assert_eq!(got, [row("14:00", "운행시작", "A (01001)")]);
+}
+
+#[test]
+fn missed_arrival_new_trip_when_stop_goes_back_3() {
+    // 5번째(남은 10분) 뒤 도착을 놓치고 20분 뒤 2번째 → 새 바퀴 (D094 ②)
+    let got = trip_records(&[((14, 0), "ST5", 10), ((14, 20), "ST2", 60)]);
+    assert_eq!(
+        got,
+        [
+            row("14:00", "운행시작", "E (01005) · 5번째"),
+            row("14:20", "운행시작", "B (01002) · 2번째"),
+        ]
+    );
+}
+
+#[test]
+fn missed_arrival_new_trip_after_eta_plus_30_minutes() {
+    // 2번째(남은 10분)에서 사라졌다가 4번째로: 39분 뒤면 같은 바퀴, 41분 뒤면 새 바퀴 (D094 ③)
+    let same = trip_records(&[((14, 0), "ST2", 10), ((14, 39), "ST4", 10)]);
+    assert_eq!(same, [row("14:00", "운행시작", "B (01002) · 2번째")]);
+    let new = trip_records(&[((14, 0), "ST2", 10), ((14, 41), "ST4", 10)]);
+    assert_eq!(
+        new,
+        [
+            row("14:00", "운행시작", "B (01002) · 2번째"),
+            row("14:41", "운행시작", "D (01004) · 4번째"),
+        ]
+    );
 }
 
 #[test]

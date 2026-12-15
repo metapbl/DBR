@@ -162,7 +162,7 @@ fn one_route(server: &Server, bus: bool) {
             "getBusPosByRtid",
             ok(&[vec![
                 ("plainNo", "서울1"),
-                ("lastStnId", "ST2"),
+                ("lastStnId", "ST1"),
                 ("lastStTm", "5"),
                 ("dataTm", ""),
             ]]),
