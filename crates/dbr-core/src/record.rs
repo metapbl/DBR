@@ -48,6 +48,8 @@ pub struct Recorder {
     dir: PathBuf,
     live: PathBuf,
     records: Vec<Record>,
+    /// 도착 누락 관찰 (D093), 기록과 같은 영업일 규칙
+    observed: Vec<Record>,
     /// 완료 파일로 넘긴 영업일
     completed: HashSet<NaiveDate>,
     saved: usize,
@@ -63,6 +65,7 @@ impl Recorder {
             dir: dir.to_owned(),
             live: dir.join(live_name(now)),
             records: Vec::new(),
+            observed: Vec::new(),
             completed: HashSet::new(),
             saved: 0,
             source,
@@ -83,13 +86,22 @@ impl Recorder {
         self.records.push(record);
     }
 
+    pub fn push_observed(&mut self, record: Record) {
+        self.observed.push(record);
+    }
+
+    fn count(&self) -> usize {
+        self.records.len() + self.observed.len()
+    }
+
     /// 아직 파일에 쓰지 않은 기록이 있다 (원본 `_saved_record_count` 비교).
     #[must_use]
     pub fn unsaved(&self) -> bool {
-        self.saved != self.records.len()
+        self.saved != self.count()
     }
 
-    /// 지난 영업일 기록이 있으면 실시간 파일을 `_완료`로 이름만 바꾸고 새 실시간 파일로 넘어간다 (원본 【6-38】).
+    /// 지난 영업일 기록이 있으면 실시간 파일에 지난 영업일 기록·도착 누락만 다시 써서 `_완료`로 이름을 바꾸고
+    /// 새 실시간 파일로 넘어간다 (원본 【6-38】은 이름만 바꾼다).
     /// 바꾼 완료 파일 경로를 돌려준다. 이어서 [`save`](Self::save)를 불러 새 실시간 파일을 만든다.
     ///
     /// 첫 저장이 모두 실패해 실시간 파일이 없으면 지난 영업일 기록만으로 완료 파일을 쓴다 (원본은 이때 기록을 버린다).
@@ -101,6 +113,7 @@ impl Recorder {
         let new: BTreeSet<NaiveDate> = self
             .records
             .iter()
+            .chain(&self.observed)
             .filter_map(|r| business_day(&r.time))
             .filter(|d| *d != today && !self.completed.contains(d))
             .collect();
@@ -109,23 +122,28 @@ impl Recorder {
         };
         // 원본처럼 마지막 날짜 이름 하나로 봉인 (같은 이름이 있으면 _완료_n, 덮어쓰지 않음)
         let done = done_path(&self.dir, last);
-        if self.live.exists() {
-            fs::rename(&self.live, &done)?;
+        let past = |r: &&Record| business_day(&r.time).is_some_and(|d| new.contains(&d));
+        let records: Vec<&Record> = self.records.iter().filter(past).collect();
+        let observed: Vec<&Record> = self.observed.iter().filter(past).collect();
+        // 지난 영업일 것만 쓴다: 이번 갱신에서 닫힌 도착 누락(03:00 전 시각)도 아직 파일에 없을 수 있다 (D093)
+        let dest = if self.live.exists() {
+            &self.live
         } else {
-            let past: Vec<&Record> = self
-                .records
-                .iter()
-                .filter(|r| business_day(&r.time).is_some_and(|d| new.contains(&d)))
-                .collect();
-            self.write(&past, now, &done).map_err(|e| match e {
+            &done
+        };
+        self.write(&records, &observed, now, dest)
+            .map_err(|e| match e {
                 SaveError::Write(x) => io::Error::other(x),
                 SaveError::Locked(e) => e,
             })?;
+        if dest == &self.live {
+            fs::rename(&self.live, &done)?;
         }
         self.completed.extend(new);
         let completed = &self.completed;
-        self.records
-            .retain(|r| business_day(&r.time).is_none_or(|d| !completed.contains(&d)));
+        let keep = |r: &Record| business_day(&r.time).is_none_or(|d| !completed.contains(&d));
+        self.records.retain(keep);
+        self.observed.retain(keep);
         self.live = self.dir.join(live_name(now));
         self.saved = usize::MAX; // 새 실시간 파일은 기록이 없어도 만든다 (원본: 빈 오늘 시트)
         Ok(Some(done))
@@ -138,13 +156,20 @@ impl Recorder {
     /// 쓰기 실패, 또는 실시간 파일이 열려 있어 바꾸지 못함. 기록은 남아 다음 저장 때 함께 쓴다.
     pub fn save(&mut self, now: NaiveDateTime) -> Result<(), SaveError> {
         let records: Vec<&Record> = self.records.iter().collect();
-        self.write(&records, now, &self.live)?;
-        self.saved = self.records.len();
+        let observed: Vec<&Record> = self.observed.iter().collect();
+        self.write(&records, &observed, now, &self.live)?;
+        self.saved = self.count();
         Ok(())
     }
 
     /// 기록을 영업일별 시트로 `dest`에 쓴다: 임시 이름에 쓴 뒤 바꾼다.
-    fn write(&self, records: &[&Record], now: NaiveDateTime, dest: &Path) -> Result<(), SaveError> {
+    fn write(
+        &self,
+        records: &[&Record],
+        observed: &[&Record],
+        now: NaiveDateTime,
+        dest: &Path,
+    ) -> Result<(), SaveError> {
         let mut groups: BTreeMap<String, Vec<&Record>> = BTreeMap::new();
         for &r in records {
             // 시각 형식이 틀리면 원본처럼 "Unknown" 시트 (숫자로 시작하는 날짜 뒤에 온다)
@@ -158,7 +183,7 @@ impl Recorder {
         let sheets: Vec<_> = groups.into_iter().collect();
         let name = dest.file_name().unwrap_or_default().to_string_lossy();
         let tmp = self.dir.join(format!("~저장중_{name}"));
-        let result = write_live(&sheets, self.source.as_ref(), &tmp)
+        let result = write_live(&sheets, observed, self.source.as_ref(), &tmp)
             .map_err(SaveError::Write)
             .and_then(|()| fs::rename(&tmp, dest).map_err(SaveError::Locked));
         if result.is_err() {

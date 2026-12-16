@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
 
 use crate::api::{Client, Endpoint, Item, Reply};
+use crate::day::business_day_of;
 use crate::xlsx::Record;
 
 /// 노선 검색에서 고르는 운수사 (원본 `CORP_NAME`).
@@ -19,6 +20,8 @@ pub const CORP_NAME: &str = "대진여객";
 pub enum Event {
     /// 운행 기록 한 행. `status`: 로그·기록 표에 쓰는 "[정류소(번호) 출발]" 같은 설명
     Record { record: Record, status: String },
+    /// 도착을 놓친 바퀴 (D093): 마지막으로 본 시각·정류소(순번). `kind`는 "도착 누락"
+    Observed(Record),
     /// 운행이 끝나 첫차 `first` 5분 전까지 위치 조회를 멈춘다
     Suspended { route: String, first: String },
     /// 모든 인증키가 호출 한도를 넘었다 (하루 1회)
@@ -323,6 +326,15 @@ impl Judge {
         route
     }
 
+    /// 기록 중지·프로그램 종료: 열린 바퀴는 도착 누락으로 남기고 바퀴 상태를 비운다.
+    /// 다시 시작하면 노선 위치를 처음 받는 것과 같다 (D093, D094).
+    pub fn finish(&mut self) -> Vec<Event> {
+        close_trips(&mut self.trips, &mut self.events, |_, _| true);
+        self.trips.clear();
+        self.watched.clear();
+        std::mem::take(&mut self.events)
+    }
+
     /// 갱신 한 번 (원본 【6-34】). `now`: 이 갱신의 시각.
     pub fn step(&mut self, api: &mut Client, now: NaiveDateTime) -> Vec<Event> {
         if now.date() != self.last_date {
@@ -331,8 +343,14 @@ impl Judge {
             api.new_day();
             self.events.push(Event::NewDay);
         }
-        // D030: 6시간 못 본 버스는 잊는다 (원본 운행 중 목록과 같은 시간)
-        self.trips.retain(|_, t| now - t.seen < TimeDelta::hours(6));
+        // 영업일이 바뀌었거나 6시간 못 본 열린 바퀴는 도착 누락으로 닫고, 6시간 못 본 버스는 잊는다
+        // (D093, D030: 원본 운행 중 목록과 같은 시간)
+        let day_start = business_day_of(now).and_time(DAY_START);
+        let stale = |t: &Trip| now - t.seen >= TimeDelta::hours(6);
+        close_trips(&mut self.trips, &mut self.events, |_, t| {
+            t.seen < day_start || stale(t)
+        });
+        self.trips.retain(|_, t| !stale(t));
         // D030: 30분 지난 중복 방지 기록은 원본에서도 없는 것과 같다
         self.last_logs
             .retain(|_, t| now - *t < TimeDelta::minutes(30));
@@ -414,12 +432,10 @@ impl Judge {
             let Some(trip) = self.trips.get_mut(&key).filter(|t| !t.arrived) else {
                 continue;
             };
-            *trip = Trip {
-                at: route.stations.len().saturating_sub(1),
-                seen: now,
-                eta: 0,
-                arrived: true,
-            };
+            trip.at = route.stations.len().saturating_sub(1);
+            trip.seen = now;
+            trip.eta = 0;
+            trip.arrived = true;
             let status = format!("[{}({}) 도착]", route.last.name, route.last.ars);
             let place = format!("{} ({})", route.last.name, route.last.ars);
             self.record(true, bus, route, place, status, now);
@@ -447,31 +463,42 @@ impl Judge {
             let prev = self.trips.get(&key);
             let new_trip = prev.is_none_or(|t| t.is_new_trip(at, now));
             let arrived = !new_trip && prev.is_some_and(|t| t.arrived);
-            self.trips.insert(
-                key,
-                Trip {
-                    at,
-                    seen: now,
-                    eta,
-                    arrived,
-                },
-            );
+            let stop = &route.stations[at];
+            let ars = if stop.ars.is_empty() { "?" } else { &stop.ars };
+            // 1번째가 아니면 순번을 붙인다 (D093④·D094)
+            let place = if at == 0 {
+                format!("{} ({ars})", stop.name)
+            } else {
+                format!("{} ({ars}) · {}번째", stop.name, at + 1)
+            };
+            let last = Record {
+                time: format_datetm(bus.get("dataTm").map(String::as_str), now),
+                kind: "도착 누락".to_owned(),
+                stop: place.clone(),
+                route: route.name.clone(),
+                car: car.to_owned(),
+            };
+            let trip = Trip {
+                at,
+                seen: now,
+                eta,
+                arrived,
+                last,
+            };
+            // 도착 없이 새 바퀴가 되면 지난 바퀴는 도착 누락 (D093, D094 ②·③)
+            if let Some(old) = self.trips.insert(key, trip)
+                && new_trip
+                && !old.arrived
+            {
+                self.events.push(Event::Observed(old.last));
+            }
             if !new_trip || (first_look && at >= FIRST_LOOK_STOPS) {
                 continue;
             }
-            let stop = &route.stations[at];
-            let ars = if stop.ars.is_empty() { "?" } else { &stop.ars };
-            let (place, status) = if at == 0 {
-                (
-                    format!("{} ({ars})", stop.name),
-                    format!("[{}({ars}) 출발]", stop.name),
-                )
+            let status = if at == 0 {
+                format!("[{}({ars}) 출발]", stop.name)
             } else {
-                // 1번째가 아니면 순번을 붙인다 (D093④·D094)
-                (
-                    format!("{} ({ars}) · {}번째", stop.name, at + 1),
-                    format!("[{}({ars}) 출발 - {}번째 정류소 감지]", stop.name, at + 1),
-                )
+                format!("[{}({ars}) 출발 - {}번째 정류소 감지]", stop.name, at + 1)
             };
             self.record(false, bus, route, place, status, now);
         }
@@ -482,6 +509,8 @@ impl Judge {
         if in_service(route, now) {
             return;
         }
+        // 노선 운행이 끝났다: 열린 바퀴는 도착 누락 (D093)
+        close_trips(&mut self.trips, &mut self.events, |k, _| k.0 == route.id);
         let first = match &route.first_bus {
             Some(f) if !f.is_empty() => Some(f.clone()),
             _ => self.first_bus_time(api, &route.id),
@@ -570,8 +599,31 @@ struct Trip {
     seen: NaiveDateTime,
     /// 그때 종점 도착까지 남은 예상 초 (`lastStTm`)
     eta: i64,
-    /// 이 바퀴의 도착을 기록함
+    /// 이 바퀴의 도착을 기록함(또는 도착 누락으로 닫음)
     arrived: bool,
+    /// 마지막으로 본 곳. 도착을 놓치면 이것을 도착 누락으로 남긴다 (D093)
+    last: Record,
+}
+
+/// 영업일이 바뀌는 시각 (`day::business_day_of`)
+const DAY_START: NaiveTime = NaiveTime::from_hms_opt(3, 0, 0).expect("03:00");
+
+/// `pick`이 고른 열린 바퀴를 도착 누락으로 닫는다 (D093). 시각·차량 순으로 알린다.
+fn close_trips(
+    trips: &mut HashMap<(String, String), Trip>,
+    events: &mut Vec<Event>,
+    pick: impl Fn(&(String, String), &Trip) -> bool,
+) {
+    let mut closed: Vec<Record> = trips
+        .iter_mut()
+        .filter(|(k, t)| !t.arrived && pick(k, t))
+        .map(|(_, t)| {
+            t.arrived = true;
+            t.last.clone()
+        })
+        .collect();
+    closed.sort_by(|a, b| (&a.time, &a.car).cmp(&(&b.time, &b.car)));
+    events.extend(closed.into_iter().map(Event::Observed));
 }
 
 /// 노선 위치를 처음 받을 때 출발로 남기는 정류소 수 (1번째만)

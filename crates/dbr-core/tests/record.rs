@@ -199,6 +199,53 @@ fn record_rollover_without_live_file_keeps_past_days_only() {
 }
 
 #[test]
+fn record_observed_sheet_follows_business_day() {
+    // 도착 누락은 맨 뒤 "누락 관찰" 시트, 영업일이 지나면 그날 기록과 함께 완료 파일로 (D093)
+    let dir = temp_dir("record-observed");
+    let mut rec = Recorder::new(&dir, at("2026-12-09 03:30:00"), None);
+    for r in RECORDS {
+        rec.push(record(r));
+    }
+    let obs = |time| {
+        record([
+            time,
+            "도착 누락",
+            "C (01003) · 3번째",
+            "143",
+            "서울74사1234",
+        ])
+    };
+    rec.push_observed(obs("2026-12-09 02:40:00"));
+    rec.push_observed(obs("2026-12-09 03:20:00"));
+    rec.save(at("2026-12-09 03:30:00")).unwrap();
+    assert_eq!(
+        names(rec.live_path()),
+        ["2026-12-08", "2026-12-09", "누락 관찰"]
+    );
+    assert_eq!(read_done(rec.live_path()).unwrap().0.len(), RECORDS.len());
+    // 영업일이 바뀌는 갱신에서 닫힌 도착 누락은 아직 저장 전이다
+    rec.push_observed(obs("2026-12-09 02:59:00"));
+    let done = rec.rollover(at("2026-12-09 10:00:00")).unwrap().unwrap();
+    rec.save(at("2026-12-09 10:00:00")).unwrap();
+    let observed = |path: &Path| {
+        let all = sheets(path);
+        let (_, cells, ..) = all.into_iter().find(|(n, ..)| n == "누락 관찰").unwrap();
+        cells
+            .into_iter()
+            .skip(1)
+            .map(|r| r[0].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        observed(&done),
+        ["2026-12-09 02:40:00", "2026-12-09 02:59:00"]
+    );
+    assert_eq!(names(&done), ["2026-12-08", "누락 관찰"]);
+    assert_eq!(observed(rec.live_path()), ["2026-12-09 03:20:00"]);
+    assert!(!rec.unsaved());
+}
+
+#[test]
 fn record_source_sheet_option() {
     let dir = temp_dir("record-source");
     let mut rec = Recorder::new(&dir, at("2026-12-09 10:00:00"), Some(source()));

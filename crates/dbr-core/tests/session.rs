@@ -339,7 +339,11 @@ fn stop_saves_records_that_failed_to_save() {
     );
     std::fs::remove_dir(&live).expect("막기");
     rig.session.command(Command::Stop);
-    assert!(matches!(rig.take()[..], [Update::Stopped]));
+    // 열린 바퀴(서울1)는 중지 때 도착 누락으로 남는다 (D093)
+    assert!(matches!(
+        rig.take()[..],
+        [Update::Stopped, Update::Judge(Event::Observed(_))]
+    ));
     assert_eq!(rows(&live), 1, "저장 못 한 기록을 중지 때 저장");
 }
 

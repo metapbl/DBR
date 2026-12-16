@@ -46,6 +46,9 @@ impl Record {
     }
 }
 
+/// 도착 누락 관찰 시트 이름 (D093). 머리글은 데이터 시트와 같고 구분 칸이 "도착 누락".
+pub const OBSERVED_SHEET: &str = "누락 관찰";
+
 /// "출처 및 수집방법" 시트 이름 (원본 `_SRC_SHEET_NAME`).
 pub const SOURCE_SHEET: &str = "출처 및 수집방법";
 
@@ -132,7 +135,7 @@ pub fn read_done(path: &Path) -> Result<(Vec<Record>, Widths), ReadError> {
                 .get_value((r, c))
                 .map_or_else(String::new, Data::to_string)
         };
-        if (0..).zip(DATA_COLS).any(|(c, h)| cell(0, c) != h) {
+        if name == OBSERVED_SHEET || (0..).zip(DATA_COLS).any(|(c, h)| cell(0, c) != h) {
             continue;
         }
         first.get_or_insert(name);
@@ -422,11 +425,13 @@ pub fn write_analysis(
 
 /// 실시간·완료 기록 파일을 쓴다 (원본 【6-39】 `_core_excel_save`의 쓰기, 【6-41】 `_axs`).
 /// `sheets`: (시트 이름, 기록들) 순서대로. 기록이 없는 시트는 머리글만 쓰고 꾸미지 않는다(원본 빈 표).
+/// `observed`가 있으면 맨 뒤에 [`OBSERVED_SHEET`] (D093).
 ///
 /// # Errors
 /// 시트 이름·쓰기 오류.
 pub fn write_live(
     sheets: &[(String, Vec<&Record>)],
+    observed: &[&Record],
     source: Option<&Source>,
     path: &Path,
 ) -> Result<(), rust_xlsxwriter::XlsxError> {
@@ -441,7 +446,9 @@ pub fn write_live(
         .set_background_color(0x00DD_EBF7)
         .set_align(FormatAlign::Center)
         .set_align(FormatAlign::VerticalCenter);
-    for (name, rows) in sheets {
+    let observed = (!observed.is_empty()).then_some((OBSERVED_SHEET, observed));
+    let all = sheets.iter().map(|(n, r)| (n.as_str(), r.as_slice()));
+    for (name, rows) in all.chain(observed) {
         let ws = wb.add_worksheet();
         ws.set_name(name)?;
         for (c, h) in (0u16..).zip(DATA_COLS) {

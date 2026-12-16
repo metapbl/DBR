@@ -125,6 +125,17 @@ pub enum Update {
     },
 }
 
+/// 판정이 알린 기록·도착 누락을 기록에 넣는다.
+fn keep_records(recorder: &mut Recorder, events: &[Event]) {
+    for e in events {
+        if let Event::Record { record, .. } = e {
+            recorder.push(record.clone());
+        } else if let Event::Observed(record) = e {
+            recorder.push_observed(record.clone());
+        }
+    }
+}
+
 /// 처음 값 (ini).
 pub struct Settings {
     /// 실시간·완료 파일을 두는 폴더
@@ -306,6 +317,7 @@ impl Session {
     /// 기록 중이면 마지막 저장, 분석이 끝나기를 기다린다 (원본 【6-51】, 분석은 데몬이 아닌 스레드).
     pub fn quit(&mut self) {
         if let Some(mut recorder) = self.recorder.take() {
+            self.finish_trips(&mut recorder);
             self.final_save(&mut recorder);
         }
         self.collect_analyses(true);
@@ -345,7 +357,15 @@ impl Session {
             return;
         };
         self.send(Update::Stopped);
+        self.finish_trips(&mut recorder);
         self.final_save(&mut recorder);
+    }
+
+    /// 열린 바퀴를 도착 누락으로 남긴다 (D093).
+    fn finish_trips(&mut self, recorder: &mut Recorder) {
+        let events = self.judge.finish();
+        keep_records(recorder, &events);
+        self.send_events(events);
     }
 
     /// 원본 【6-37】: 완료 전환 없이 실시간 파일만.
@@ -364,11 +384,7 @@ impl Session {
         let Some(mut recorder) = self.recorder.take() else {
             return;
         };
-        for e in &events {
-            if let Event::Record { record, .. } = e {
-                recorder.push(record.clone());
-            }
-        }
+        keep_records(&mut recorder, &events);
         self.send_events(events);
         if recorder.unsaved() {
             self.auto_save(&mut recorder, now);

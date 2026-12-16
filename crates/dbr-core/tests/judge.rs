@@ -812,7 +812,22 @@ fn look_once(server: &Server, client: &mut Client, judge: &mut Judge) {
     server.check("첫 갱신");
 }
 
-/// 서울1 한 대를 차례로 보며 기록된 (시각, 정류소)를 모은다. 정류소가 `ST6`이면 POS2 종점 도착.
+/// 기록과 도착 누락 관찰을 (시각 HH:MM, 구분, 정류소)로
+fn rows(events: &[Event]) -> Vec<(String, String, String)> {
+    events
+        .iter()
+        .filter_map(|e| {
+            if let Event::Record { record, .. } | Event::Observed(record) = e {
+                Some(record)
+            } else {
+                None
+            }
+        })
+        .map(|r| (r.time[11..16].to_owned(), r.kind.clone(), r.stop.clone()))
+        .collect()
+}
+
+/// 서울1 한 대를 차례로 보며 기록·관찰된 (시각, 구분, 정류소)를 모은다. 정류소가 `ST6`이면 POS2 종점 도착.
 fn trip_records(steps: &[((u32, u32), &str, i64)]) -> Vec<(String, String, String)> {
     let server = Server::start();
     let mut client = server.client();
@@ -832,11 +847,7 @@ fn trip_records(steps: &[((u32, u32), &str, i64)]) -> Vec<(String, String, Strin
                 pos2("R1", &[]),
             ]
         });
-        got.extend(
-            records(&judge.step(&mut client, at(h, m)))
-                .into_iter()
-                .map(|r| (r.time[11..16].to_owned(), r.kind, r.stop)),
-        );
+        got.extend(rows(&judge.step(&mut client, at(h, m))));
         server.check("갱신");
     }
     got
@@ -903,6 +914,82 @@ fn bus_already_running_at_first_look_has_no_departure() {
 }
 
 #[test]
+fn open_trip_is_observed_at_service_end() {
+    // 22:50 처음 본 서울0(1번째, 출발)·서울1(3번째, 출발 없이 바퀴만) → 23:40 버스 없고 운행 시간 밖: 둘 다 도착 누락
+    let server = Server::start();
+    let mut client = server.client();
+    let mut judge = Judge::new(at(22, 50));
+    init(&server, &mut client, &mut judge, &[("R1", "가")]);
+    server.expect(vec![
+        pos1_eta("R1", &[("서울0", "ST1", 60), ("서울1", "ST3", 40)]),
+        slst("R1"),
+        pos2("R1", &[]),
+    ]);
+    assert_eq!(
+        rows(&judge.step(&mut client, at(22, 50))),
+        [row("22:50", "운행시작", "A (01001)")]
+    );
+    server.check("22:50");
+    server.expect(closed_calls());
+    let events = judge.step(&mut client, at(23, 40));
+    server.check("23:40");
+    assert_eq!(
+        rows(&events),
+        [
+            row("22:50", "도착 누락", "A (01001)"),
+            row("22:50", "도착 누락", "C (01003) · 3번째"),
+        ]
+    );
+    // 운행 종료를 알리기 전에 닫는다
+    let [_, _, Event::Observed(r), Event::Suspended { .. }] = &events[..] else {
+        panic!("{events:?}")
+    };
+    assert_eq!((r.route.as_str(), r.car.as_str()), ("가", "서울1"));
+    // 다시 닫지 않는다
+    assert_eq!(rows(&judge.finish()), []);
+}
+
+#[test]
+fn open_trip_is_observed_when_recording_stops() {
+    let server = Server::start();
+    let mut client = server.client();
+    let mut judge = Judge::new(at(14, 0));
+    init(&server, &mut client, &mut judge, &[("R1", "가")]);
+    look_once(&server, &mut client, &mut judge);
+    assert_eq!(
+        rows(&judge.finish()),
+        [row("13:50", "도착 누락", "A (01001)")]
+    );
+    assert_eq!(rows(&judge.finish()), []);
+}
+
+#[test]
+fn open_trip_is_observed_when_business_day_changes() {
+    // 02:50에 본 서울1(2번째)이 03:00 영업일이 바뀔 때 도착 누락. 그때 새로 나타난 서울2는 출발
+    let server = Server::start();
+    let mut client = server.client();
+    let mut judge = Judge::new(at(2, 50));
+    init(&server, &mut client, &mut judge, &[("R1", "가")]);
+    let mut got = Vec::new();
+    for (m, car, stn) in [((2, 50), "서울1", "ST2"), ((3, 0), "서울2", "ST1")] {
+        server.expect(vec![
+            pos1_eta("R1", &[(car, stn, 60)]),
+            slst("R1"),
+            pos2("R1", &[]),
+        ]);
+        got.extend(rows(&judge.step(&mut client, at(m.0, m.1))));
+        server.check("갱신");
+    }
+    assert_eq!(
+        got,
+        [
+            row("02:50", "도착 누락", "B (01002) · 2번째"),
+            row("03:00", "운행시작", "A (01001)"),
+        ]
+    );
+}
+
+#[test]
 fn bus_waiting_at_first_stop_departs_once() {
     let got = trip_records(&[
         ((14, 0), "ST1", 60),
@@ -920,6 +1007,7 @@ fn missed_arrival_new_trip_when_stop_goes_back_3() {
         got,
         [
             row("14:00", "운행시작", "E (01005) · 5번째"),
+            row("14:00", "도착 누락", "E (01005) · 5번째"),
             row("14:20", "운행시작", "B (01002) · 2번째"),
         ]
     );
@@ -935,6 +1023,7 @@ fn missed_arrival_new_trip_after_eta_plus_30_minutes() {
         new,
         [
             row("14:00", "운행시작", "B (01002) · 2번째"),
+            row("14:00", "도착 누락", "B (01002) · 2번째"),
             row("14:41", "운행시작", "D (01004) · 4번째"),
         ]
     );
