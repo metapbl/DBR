@@ -1271,19 +1271,7 @@ impl App {
             });
         });
         if self.log_open {
-            // 다른 화면과 같은 글꼴 (D091)
-            let row = ui.text_style_height(&TextStyle::Small);
-            let lines: Vec<&str> = self.log.lines().collect();
-            // 마지막 줄이 창 아래 가장자리에 붙지 않게 아래 여백 (D091)
-            ScrollArea::vertical()
-                .auto_shrink(false)
-                .max_height(ui.available_height() - LOG_BOTTOM)
-                .stick_to_bottom(true)
-                .show_rows(ui, row, lines.len(), |ui, range| {
-                    for line in &lines[range] {
-                        ui.label(RichText::new(*line).small());
-                    }
-                });
+            log_lines(ui, &self.log.lines().collect::<Vec<_>>());
         }
     }
 
@@ -1483,6 +1471,23 @@ fn route_groups<'a>(
 
 fn records_width(wanted: f32, available: f32) -> f32 {
     wanted.min(available - CENTER_MIN).max(RECORDS_MIN)
+}
+
+/// 로그 줄. 다른 화면과 같은 글꼴, 마지막 줄이 창 아래 가장자리에 붙지 않게 아래 여백 (D091).
+fn log_lines(ui: &mut Ui, lines: &[&str]) {
+    let row = ui.text_style_height(&TextStyle::Small);
+    ScrollArea::vertical()
+        .auto_shrink(false)
+        .max_height(ui.available_height() - LOG_BOTTOM)
+        .stick_to_bottom(true)
+        .show_rows(ui, row, lines.len(), |ui, range| {
+            for line in &lines[range] {
+                ui.label(RichText::new(*line).small());
+            }
+        });
+    // 여백까지 내용으로 잡는다: 내용이 패널보다 작으면 egui가 줄어든 높이를 저장해
+    // 끌어 놓은 높이가 스크롤 최소 높이까지 되돌아간다
+    ui.expand_to_include_rect(ui.max_rect());
 }
 
 /// 기록 표 패널 (D088). egui는 지난 화면의 폭을 기억해 창을 줄였다 키우면 작은 폭에 머문다:
@@ -2010,6 +2015,77 @@ mod tests {
         assert!(
             (wanted - RECORDS_W).abs() <= 1.0,
             "고른 폭은 그대로 {wanted}"
+        );
+    }
+
+    #[test]
+    fn app_log_panel_keeps_dragged_height() {
+        // 끌어 놓은 높이가 다음 프레임들에서 줄거나 늘지 않는다: 패널은 내용 높이를 저장한다
+        let ctx = egui::Context::default();
+        let lines = ["한 줄"; 30];
+        let frame = |drag: Option<(f32, f32)>| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            if let Some((from, to)) = drag {
+                let pos = |y| egui::pos2(400.0, y);
+                input.events = vec![
+                    egui::Event::PointerMoved(pos(from)),
+                    egui::Event::PointerButton {
+                        pos: pos(from),
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerMoved(pos(to)),
+                ];
+            }
+            let mut top = 0.0;
+            let mut out = ctx.run_ui(input, |ui| {
+                top = Panel::bottom("log")
+                    .resizable(true)
+                    .default_size(154.0)
+                    .show(ui, |ui| log_lines(ui, &lines))
+                    .response
+                    .rect
+                    .top();
+            });
+            out.textures_delta.clear();
+            top
+        };
+        let start = frame(None);
+        assert!((600.0 - start - 154.0).abs() <= 1.0, "{start}");
+        // 위로 150 끌어 올리고 놓는다
+        frame(Some((start, start)));
+        frame(Some((start, start - 150.0)));
+        let release = egui::RawInput {
+            events: vec![egui::Event::PointerButton {
+                pos: egui::pos2(400.0, start - 150.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(release, |ui| {
+            Panel::bottom("log")
+                .resizable(true)
+                .default_size(154.0)
+                .show(ui, |ui| log_lines(ui, &lines));
+        });
+        out.textures_delta.clear();
+        let dragged = frame(None);
+        for _ in 0..20 {
+            let now = frame(None);
+            assert!((now - dragged).abs() <= 1.0, "끌어 놓은 {dragged} → {now}");
+        }
+        assert!(
+            dragged < start - 100.0,
+            "끌기가 먹지 않음: {start} → {dragged}"
         );
     }
 
