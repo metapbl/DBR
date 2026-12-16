@@ -67,6 +67,8 @@ const FOLDED_W: f32 = 36.0;
 pub const MIN_WINDOW: [f32; 2] = [1100.0, 680.0];
 /// 로그 칸 아래 여백 (D091)
 const LOG_BOTTOM: f32 = 8.0;
+/// 펼친 로그 패널을 끌어 줄여도 보이는 로그 줄 수 (D097)
+const LOG_MIN_LINES: usize = 3;
 /// 기록 표가 비켜 줘야 하는 지도 몫 (D088)
 const CENTER_MIN: f32 = 600.0;
 const RECORDS_MIN: f32 = 360.0;
@@ -988,8 +990,9 @@ impl App {
                 .resizable(false)
                 .exact_size(FOLDED_W * text_k(ui))
                 .show(ui, |ui| {
+                    // 펼칠 방향과 무엇이 접혀 있는지 (D096)
                     if ui
-                        .small_button("▶")
+                        .small_button(RichText::new("▶\n노\n선\n목\n록").small())
                         .on_hover_text("노선 목록 펼치기")
                         .clicked()
                     {
@@ -1005,8 +1008,9 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.strong("노선 목록");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        // 접힐 방향과 글자 (D096)
                         if ui
-                            .small_button("◀")
+                            .small_button(RichText::new("◀ 접기").small())
                             .on_hover_text("노선 목록 접기")
                             .clicked()
                         {
@@ -1252,8 +1256,13 @@ impl App {
                 ui.label(text);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let fold = if self.log_open { "접기" } else { "펼치기" };
-                if ui.small_button(fold).clicked() {
+                // 접힐·펼칠 방향과 글자 (D096)
+                let fold = if self.log_open {
+                    "▼ 접기"
+                } else {
+                    "▲ 펼치기"
+                };
+                if ui.small_button(RichText::new(fold).small()).clicked() {
                     self.log_open = !self.log_open;
                 }
                 if let Some(path) = self.live.clone() {
@@ -1473,11 +1482,41 @@ fn records_width(wanted: f32, available: f32) -> f32 {
     wanted.min(available - CENTER_MIN).max(RECORDS_MIN)
 }
 
+/// 로그 `n`줄의 높이 (줄 사이 간격 포함)
+fn log_rows_height(ui: &Ui, n: usize) -> f32 {
+    #[expect(clippy::cast_precision_loss, reason = "줄 수는 한 자리")]
+    let n = n as f32;
+    (ui.text_style_height(&TextStyle::Small) + ui.spacing().item_spacing.y) * n
+}
+
+/// 펼친 로그 패널의 최소 높이: 머리 줄 + 로그 [`LOG_MIN_LINES`]줄 + 아래 여백 + 테두리 (D097)
+fn log_min_height(ui: &Ui) -> f32 {
+    let margin = egui::Frame::side_top_panel(ui.style())
+        .total_margin()
+        .sum()
+        .y;
+    ui.spacing().interact_size.y
+        + ui.spacing().item_spacing.y
+        + log_rows_height(ui, LOG_MIN_LINES)
+        + LOG_BOTTOM
+        + margin
+}
+
+/// 로그 패널의 최대 높이: 남은 높이에서 지도 몫 최소 높이를 뺀 만큼 (D098)
+fn log_max_height(ui: &Ui) -> f32 {
+    let margin = egui::Frame::central_panel(ui.style())
+        .total_margin()
+        .sum()
+        .y;
+    ui.available_height() - margin - map::min_height(ui)
+}
+
 /// 로그 줄. 다른 화면과 같은 글꼴, 마지막 줄이 창 아래 가장자리에 붙지 않게 아래 여백 (D091).
 fn log_lines(ui: &mut Ui, lines: &[&str]) {
     let row = ui.text_style_height(&TextStyle::Small);
     ScrollArea::vertical()
         .auto_shrink(false)
+        .min_scrolled_height(log_rows_height(ui, LOG_MIN_LINES))
         .max_height(ui.available_height() - LOG_BOTTOM)
         .stick_to_bottom(true)
         .show_rows(ui, row, lines.len(), |ui, range| {
@@ -1592,7 +1631,13 @@ impl eframe::App for App {
             .show(ui, |ui| self.menus(ui));
         let log = Panel::bottom(if self.log_open { "log" } else { "log_folded" })
             .resizable(self.log_open)
-            .default_size(154.0);
+            .default_size(154.0)
+            .min_size(if self.log_open {
+                log_min_height(ui)
+            } else {
+                0.0
+            })
+            .max_size(log_max_height(ui));
         log.show(ui, |ui| self.log_panel(ui));
         if self.has_key() {
             self.route_panel(ui);
@@ -2087,6 +2132,110 @@ mod tests {
             dragged < start - 100.0,
             "끌기가 먹지 않음: {start} → {dragged}"
         );
+    }
+
+    #[test]
+    fn app_log_panel_keeps_three_lines_when_shrunk() {
+        // 아래 끝까지 끌어 내려도 로그 3줄은 보인다 (D097)
+        let ctx = egui::Context::default();
+        let lines = ["한 줄"; 30];
+        let screen = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 600.0),
+        ));
+        let run = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: screen,
+                events,
+                ..Default::default()
+            };
+            let (mut top, mut scroll_h, mut rows) = (0.0, 0.0, 0.0);
+            let mut out = ctx.run_ui(input, |ui| {
+                let min = log_min_height(ui);
+                top = Panel::bottom("log")
+                    .resizable(true)
+                    .default_size(154.0)
+                    .min_size(min)
+                    .show(ui, |ui| {
+                        ui.label("로그");
+                        let before = ui.cursor().top();
+                        log_lines(ui, &lines);
+                        scroll_h = ui.min_rect().bottom() - before - LOG_BOTTOM;
+                    })
+                    .response
+                    .rect
+                    .top();
+                rows = log_rows_height(ui, LOG_MIN_LINES);
+            });
+            out.textures_delta.clear();
+            (top, scroll_h, rows)
+        };
+        let (start, ..) = run(Vec::new());
+        let press = |y: f32, pressed: bool| egui::Event::PointerButton {
+            pos: egui::pos2(400.0, y),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(vec![
+            egui::Event::PointerMoved(egui::pos2(400.0, start)),
+            press(start, true),
+        ]);
+        run(vec![egui::Event::PointerMoved(egui::pos2(400.0, 595.0))]);
+        run(vec![press(595.0, false)]);
+        let (top, scroll_h, rows) = run(Vec::new());
+        assert!(top > start + 20.0, "줄어들어야 한다: {start} → {top}");
+        assert!(scroll_h + 1.0 >= rows, "로그 칸 {scroll_h} < 3줄 {rows}");
+    }
+
+    #[test]
+    fn app_log_panel_leaves_map_min_height() {
+        // 로그를 위 끝까지 끌어 올려도 지도 몫 최소 높이는 남는다 (D098)
+        let ctx = egui::Context::default();
+        let screen = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(MIN_WINDOW[0], MIN_WINDOW[1]),
+        ));
+        let run = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: screen,
+                events,
+                ..Default::default()
+            };
+            let (mut top, mut center) = (0.0, 0.0);
+            let mut out = ctx.run_ui(input, |ui| {
+                top = Panel::bottom("log")
+                    .resizable(true)
+                    .default_size(154.0)
+                    .min_size(log_min_height(ui))
+                    .max_size(log_max_height(ui))
+                    .show(ui, |ui| log_lines(ui, &["한 줄"; 30]))
+                    .response
+                    .rect
+                    .top();
+                center = CentralPanel::default()
+                    .show(ui, |ui| ui.available_height())
+                    .inner;
+                assert!(center + 0.5 >= map::min_height(ui), "지도 몫 {center}");
+            });
+            out.textures_delta.clear();
+            top
+        };
+        let start = run(Vec::new());
+        let press = |y: f32, pressed: bool| egui::Event::PointerButton {
+            pos: egui::pos2(400.0, y),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(vec![
+            egui::Event::PointerMoved(egui::pos2(400.0, start)),
+            press(start, true),
+        ]);
+        run(vec![egui::Event::PointerMoved(egui::pos2(400.0, 5.0))]);
+        run(vec![press(5.0, false)]);
+        let top = run(Vec::new());
+        assert!(top < start - 100.0, "끌기가 먹지 않음: {start} → {top}");
     }
 
     #[test]

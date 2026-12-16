@@ -70,6 +70,15 @@ const ICON: f32 = 32.0;
 const ARRIVAL_W: f32 = 116.0;
 /// 도착 예정 표 높이 (원본 65px)
 const TABLE_H: f32 = 65.0;
+/// 머리 줄 막대 높이
+const HEADER_H: f32 = 28.0;
+/// 지도가 눌려도 남는 높이: 정류소 한 줄(위 여백 + 한 줄 + 아래 60)과 여유 (D098)
+const MAP_MIN_H: f32 = 200.0;
+
+/// 지도 몫(머리 줄·지도·도착 예정 표)의 최소 높이. 로그 패널이 이만큼 비켜 준다 (D098)
+pub fn min_height(ui: &Ui) -> f32 {
+    HEADER_H + ui.spacing().item_spacing.y + MAP_MIN_H + TABLE_H * crate::app::text_k(ui)
+}
 /// 정류소 이름은 흐린 글자와 본문 글자의 중간 (D073): 라이트는 더 검게, 다크는 더 희게
 const NAME_TONE: f32 = 0.5;
 /// 버스 번호 둘레 후광 (D073): 안쪽은 배경색, 바깥은 옅은 배경색
@@ -949,7 +958,7 @@ pub fn header(ui: &mut Ui, map: &RouteMap) {
     let color = route_color(&route.rtype);
     let text = ui.visuals().text_color();
     let weak = ui.visuals().weak_text_color();
-    let (bar, _) = ui.allocate_exact_size(vec2(5.0, 28.0), Sense::hover());
+    let (bar, _) = ui.allocate_exact_size(vec2(5.0, HEADER_H), Sense::hover());
     ui.painter().rect_filled(bar, 2.5, color);
     // 한 줄: 이름 · 종류 배지 · 정류소·길이·운행 대수 (D085)
     ui.label(RichText::new(&route.name).font(bold(pt(16.5))).color(text));
