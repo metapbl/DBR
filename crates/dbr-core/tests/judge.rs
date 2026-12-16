@@ -799,10 +799,11 @@ fn pos1_eta(rid: &str, list: &[(&str, &str, i64)]) -> Call {
     )
 }
 
-/// 첫 갱신: 노선 위치를 처음 받는다 (그때 본 버스는 1번째만 출발, D094). 서울0이 1번째에 있다.
+/// 첫 갱신: 노선 위치를 처음 받는다 (그때 본 버스는 1번째만 출발, D094).
+/// 서울0이 1번째에 있어 한 바퀴 시간은 120분.
 fn look_once(server: &Server, client: &mut Client, judge: &mut Judge) {
     server.expect(vec![
-        pos1("R1", &[("서울0", "ST1", "")]),
+        pos1_eta("R1", &[("서울0", "ST1", 120)]),
         slst("R1"),
         pos2("R1", &[]),
     ]);
@@ -1014,15 +1015,65 @@ fn missed_arrival_new_trip_when_stop_goes_back_3() {
 }
 
 #[test]
-fn missed_arrival_new_trip_after_eta_plus_30_minutes() {
-    // 2번째(남은 10분)에서 사라졌다가 4번째로: 39분 뒤면 같은 바퀴, 41분 뒤면 새 바퀴 (D094 ③)
-    let same = trip_records(&[((14, 0), "ST2", 10), ((14, 39), "ST4", 10)]);
+fn missed_arrival_new_trip_after_one_trip_time() {
+    // 2번째에서 사라졌다가 4번째로: 한 바퀴(120분) 안이면 같은 바퀴, 넘으면 새 바퀴 (D094 ③)
+    let same = trip_records(&[((14, 0), "ST2", 10), ((16, 0), "ST4", 10)]);
     assert_eq!(same, [row("14:00", "운행시작", "B (01002) · 2번째")]);
-    let new = trip_records(&[((14, 0), "ST2", 10), ((14, 41), "ST4", 10)]);
+    let new = trip_records(&[((14, 0), "ST2", 10), ((16, 1), "ST4", 10)]);
     assert_eq!(
         new,
         [
             row("14:00", "운행시작", "B (01002) · 2번째"),
+            row("14:00", "도착 누락", "B (01002) · 2번째"),
+            row("16:01", "운행시작", "D (01004) · 4번째"),
+        ]
+    );
+}
+
+#[test]
+fn detour_skipping_stops_stays_one_trip() {
+    // 3번째(남은 20분)에서 사라져 우회, 55분 뒤 정류소를 건너뛰고 5번째에서 다시 나타나 종점 도착
+    let got = trip_records(&[
+        ((14, 0), "ST3", 20),
+        ((14, 55), "ST5", 5),
+        ((15, 5), "ST6", 0),
+    ]);
+    assert_eq!(
+        got,
+        [
+            row("14:00", "운행시작", "C (01003) · 3번째"),
+            row("15:05", "운행종료", "F (01006)"),
+        ]
+    );
+}
+
+#[test]
+fn detour_back_to_earlier_stop_soon_stays_one_trip() {
+    // 5번째(남은 60분)에서 10분 뒤 2번째로: 종점에 다녀올 시간(남은 시간의 절반)이 안 돼 같은 바퀴 (D094 ②)
+    let got = trip_records(&[((14, 0), "ST5", 60), ((14, 10), "ST2", 60)]);
+    assert_eq!(got, [row("14:00", "운행시작", "E (01005) · 5번째")]);
+}
+
+#[test]
+fn without_trip_time_falls_back_to_eta_plus_30_minutes() {
+    // 1번째 정류소 버스를 아직 못 봐 한 바퀴 시간을 모름: 남은 10분+30분을 넘긴 41분 뒤면 새 바퀴
+    let server = Server::start();
+    let mut client = server.client();
+    let mut judge = Judge::new(at(14, 0));
+    init(&server, &mut client, &mut judge, &[("R1", "가")]);
+    let mut got = Vec::new();
+    for ((h, m), stn) in [((14, 0), "ST2"), ((14, 41), "ST4")] {
+        server.expect(vec![
+            pos1_eta("R1", &[("서울1", stn, 10)]),
+            slst("R1"),
+            pos2("R1", &[]),
+        ]);
+        got.extend(rows(&judge.step(&mut client, at(h, m))));
+        server.check("갱신");
+    }
+    assert_eq!(
+        got,
+        [
             row("14:00", "도착 누락", "B (01002) · 2번째"),
             row("14:41", "운행시작", "D (01004) · 4번째"),
         ]

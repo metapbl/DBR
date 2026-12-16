@@ -118,6 +118,8 @@ pub struct Judge {
     trips: HashMap<(String, String), Trip>,
     /// 위치를 한 번이라도 받은 노선 ID (그때 본 버스는 1번째만 출발, D094)
     watched: HashSet<String>,
+    /// 노선 ID → 한 바퀴 예상 초: 가장 최근 1번째 정류소 버스의 `lastStTm` (D094 ③)
+    full: HashMap<String, i64>,
     /// 노선 ID → 위치 조회를 다시 할 시각
     suspend_until: HashMap<String, NaiveDateTime>,
     last_date: NaiveDate,
@@ -134,6 +136,7 @@ impl Judge {
             last_logs: HashMap::new(),
             trips: HashMap::new(),
             watched: HashSet::new(),
+            full: HashMap::new(),
             suspend_until: HashMap::new(),
             last_date: now.date(),
             events: Vec::new(),
@@ -461,7 +464,11 @@ impl Judge {
                 continue;
             };
             let prev = self.trips.get(&key);
-            let new_trip = prev.is_none_or(|t| t.is_new_trip(at, now));
+            if at == 0 {
+                self.full.insert(route.id.clone(), eta);
+            }
+            let full = self.full.get(&route.id).copied();
+            let new_trip = prev.is_none_or(|t| t.is_new_trip(at, now, full));
             let arrived = !new_trip && prev.is_some_and(|t| t.arrived);
             let stop = &route.stations[at];
             let ars = if stop.ars.is_empty() { "?" } else { &stop.ars };
@@ -630,13 +637,19 @@ fn close_trips(
 const FIRST_LOOK_STOPS: usize = 1;
 /// 정류소가 이만큼 뒤로 가면 종점을 지난 새 바퀴 (1~2개는 GPS 튐)
 const BACK: usize = 3;
-/// 남은 예상 시간보다 이만큼 더 안 보였다가 나타나면 새 바퀴
+/// 한 바퀴 시간을 아직 모를 때(켠 직후): 남은 예상 시간보다 이만큼 더 안 보였다가 나타나면 새 바퀴
 const LATE: TimeDelta = TimeDelta::minutes(30);
 
 impl Trip {
-    /// `at`에서 다시 본 버스가 새 바퀴인가: 순번이 `BACK`개 이상 뒤로 갔거나, 안 보인 시간이 남은 예상 시간+`LATE`보다 길다.
-    fn is_new_trip(&self, at: usize, now: NaiveDateTime) -> bool {
-        at + BACK <= self.at || now - self.seen > TimeDelta::seconds(self.eta) + LATE
+    /// `at`에서 다시 본 버스가 새 바퀴인가 (D094). `full`: 노선 한 바퀴 예상 초.
+    /// ② 순번이 `BACK`개 이상 뒤로 갔고 남은 예상 시간의 절반 이상 안 보였다 (종점에 다녀올 시간; 짧으면 GPS 튐·우회).
+    /// ③ 한 바퀴 시간보다 오래 안 보였다: 다음 바퀴로 순번이 큰 정류소에 나타나려면 종점을 거쳐 한 바퀴 이상 걸린다.
+    /// 우회로 정류소를 건너뛰고 늦게 나타나도 이보다 짧다. 한 바퀴 시간을 모르면 남은 예상 시간+`LATE`.
+    fn is_new_trip(&self, at: usize, now: NaiveDateTime, full: Option<i64>) -> bool {
+        let gone = now - self.seen;
+        let back = at + BACK <= self.at && gone >= TimeDelta::seconds(self.eta / 2);
+        let long = full.map_or(TimeDelta::seconds(self.eta) + LATE, TimeDelta::seconds);
+        back || gone > long
     }
 }
 
