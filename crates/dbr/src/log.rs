@@ -36,21 +36,22 @@ pub fn lines(update: &Update) -> Vec<String> {
             format!("▶ 자동 기록을 시작합니다. (주기: {interval}초)"),
         ],
         Update::SaveFailed(e) => vec![save_error(e)],
-        Update::Completed { done, live } => vec![
+        Update::Completed {
+            done,
+            live,
+            analysis,
+        } => vec![
             format!("[파일] 완료 전환: {}", file_name(done)),
+            match analysis {
+                Ok(count) => format!("[분석] 노선 분석 탭 추가 (불법 {count}회)"),
+                Err(e) => format!("[경고] 분석 실패: {e} → 완료 파일에는 원자료만 남습니다."),
+            },
             format!("[파일] 실시간 기록파일 변경: {}", file_name(live)),
         ],
         // 원본은 다음 파일로 넘어가지만 Rust판은 다음 저장 때 다시 시도한다 (D047)
         Update::CompleteFailed(e) => vec![format!(
             "[경고] 완료 전환 실패(파일 사용 중) → 다음 저장 때 다시 시도: {e}"
         )],
-        Update::Analyzed { done, result } => vec![match result {
-            Ok((out, count)) => format!("[분석] 분석 완료: {} (불법 {count}회)", file_name(out)),
-            Err(e) => format!(
-                "[경고] 분석 실패({}): {e} → 완료 파일은 그대로 남습니다.",
-                file_name(done)
-            ),
-        }],
         Update::ConfigFailed(e) => vec![format!("[경고] {e}")],
         Update::Woke { minutes } => vec![format!("PC 절전으로 {minutes}분 기록 공백")],
         Update::ScheduleReached { start, applied } => vec![
@@ -191,7 +192,7 @@ mod tests {
     use std::path::PathBuf;
 
     use chrono::NaiveDate;
-    use dbr_core::analyze::analyze_day_file;
+    use dbr_core::analyze::analyze;
     use dbr_core::judge::Route;
     use dbr_core::record::Recorder;
     use dbr_core::xlsx::Record;
@@ -215,8 +216,7 @@ mod tests {
         let write_error = Recorder::new(&missing, now, None)
             .save(now)
             .expect_err("없는 폴더");
-        let analyze_error = analyze_day_file(&missing.join("x_완료.xlsx"), &HashMap::new(), None)
-            .expect_err("없는 파일");
+        let analyze_error = analyze(Vec::new(), &[], &HashMap::new()).expect_err("빈 기록");
         let mut route = Route::default();
         route.name = "110A고려대".into();
         route.corp = "대진여객".into();
@@ -275,15 +275,13 @@ mod tests {
             Update::Completed {
                 done: PathBuf::from("대진여객운행기록_20261208_완료.xlsx"),
                 live: PathBuf::from("대진여객운행기록_20261209_030000.xlsx"),
+                analysis: Ok(3),
             },
             Update::CompleteFailed(std::io::Error::other("사용 중")),
-            Update::Analyzed {
-                done: PathBuf::from("대진여객운행기록_20261208_완료.xlsx"),
-                result: Ok((PathBuf::from("대진여객운행기록_20261208_분석완료.xlsx"), 3)),
-            },
-            Update::Analyzed {
+            Update::Completed {
                 done: PathBuf::from("x_완료.xlsx"),
-                result: Err(analyze_error),
+                live: PathBuf::from("y.xlsx"),
+                analysis: Err(analyze_error),
             },
             Update::ConfigFailed(dbr_core::config::ConfigError::Syntax),
             Update::Woke { minutes: 40 },
@@ -359,6 +357,7 @@ mod tests {
             all[20],
             [
                 "[파일] 완료 전환: 대진여객운행기록_20261208_완료.xlsx",
+                "[분석] 노선 분석 탭 추가 (불법 3회)",
                 "[파일] 실시간 기록파일 변경: 대진여객운행기록_20261209_030000.xlsx",
             ]
         );
@@ -368,21 +367,19 @@ mod tests {
         );
         assert_eq!(
             all[22],
-            ["[분석] 분석 완료: 대진여객운행기록_20261208_분석완료.xlsx (불법 3회)"]
-        );
-        assert!(
-            all[23][0].starts_with("[경고] 분석 실패(x_완료.xlsx): ")
-                && all[23][0].ends_with(" → 완료 파일은 그대로 남습니다."),
-            "{:?}",
-            all[23]
+            [
+                "[파일] 완료 전환: x_완료.xlsx",
+                "[경고] 분석 실패: 원본 엑셀에 정해진 조건에 맞는 데이터가 한 건도 없습니다. → 완료 파일에는 원자료만 남습니다.",
+                "[파일] 실시간 기록파일 변경: y.xlsx",
+            ]
         );
         assert_eq!(
-            all[24],
+            all[23],
             ["[경고] 설정 파일 형식이 잘못되어 저장하지 않았습니다"]
         );
-        assert_eq!(all[25], ["PC 절전으로 40분 기록 공백"]);
+        assert_eq!(all[24], ["PC 절전으로 40분 기록 공백"]);
         assert_eq!(
-            all[26..].concat(),
+            all[25..].concat(),
             [
                 "[예약] 예약 시각이 되었습니다. 기록을 시작합니다.",
                 "[예약] 예약 시각이 되었으나 이미 기록 중이므로 시작 예약을 해제합니다.",

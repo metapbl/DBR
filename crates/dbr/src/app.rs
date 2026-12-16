@@ -561,7 +561,6 @@ impl App {
                 Update::Judge(_)
                 | Update::SaveFailed(_)
                 | Update::CompleteFailed(_)
-                | Update::Analyzed { .. }
                 | Update::Woke { .. }
                 | Update::ConfigFailed(_)
                 | Update::KeysChecked { .. } => {}

@@ -44,16 +44,6 @@ pub fn done_path(dir: &Path, day: NaiveDate) -> PathBuf {
     path
 }
 
-/// 완료 파일 경로 → (분석완료 경로, 분석 중 임시 경로). 이름의 첫 `_완료`를 `_분석완료`로 바꾸고, 임시 파일은 앞에 `~분석중_`.
-#[must_use]
-pub fn analysis_paths(done: &Path) -> (PathBuf, PathBuf) {
-    let dir = done.parent().unwrap_or_else(|| Path::new(""));
-    let name = done.file_name().map_or_else(String::new, |n| {
-        n.to_string_lossy().replacen("_완료", "_분석완료", 1)
-    });
-    (dir.join(&name), dir.join(format!("~분석중_{name}")))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,18 +89,5 @@ mod tests {
         std::fs::write(&second, b"").unwrap();
         assert!(done_path(&dir, day).ends_with("대진여객운행기록_20261202_완료_2.xlsx"));
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn day_analysis_and_temp_names() {
-        let (out, tmp) = analysis_paths(Path::new("x/대진여객운행기록_20261202_완료_1.xlsx"));
-        assert_eq!(
-            out,
-            Path::new("x/대진여객운행기록_20261202_분석완료_1.xlsx")
-        );
-        assert_eq!(
-            tmp,
-            Path::new("x/~분석중_대진여객운행기록_20261202_분석완료_1.xlsx")
-        );
     }
 }

@@ -16,7 +16,7 @@ use crate::analyze::{AnalyzeError, RouteRules};
 use crate::api::{Client, KeyCheck};
 use crate::config::{Config, ConfigError};
 use crate::judge::{Event, Judge};
-use crate::record::{Recorder, SaveError, spawn_analysis};
+use crate::record::{Recorder, SaveError};
 use crate::xlsx::Source;
 
 /// 화면 → 작업 스레드. 인증키를 실을 수 있어 `Debug`를 두지 않는다.
@@ -86,17 +86,15 @@ pub enum Update {
     StartFailed(SaveError),
     Stopped,
     SaveFailed(SaveError),
-    /// 완료 전환 (원본 "완료 전환: {파일}") 뒤 새 실시간 파일 ("실시간 기록파일 변경")
+    /// 완료 전환 (원본 "완료 전환: {파일}") 뒤 새 실시간 파일 ("실시간 기록파일 변경").
+    /// `analysis`: `_완료`에 넣은 노선 분석 탭의 불법 횟수, 실패면 원자료 탭만 (D092)
     Completed {
         done: PathBuf,
         live: PathBuf,
+        analysis: Result<usize, AnalyzeError>,
     },
     /// 완료 전환 실패. 다음 저장 때 다시 시도한다 (D047)
     CompleteFailed(io::Error),
-    Analyzed {
-        done: PathBuf,
-        result: Result<(PathBuf, usize), AnalyzeError>,
-    },
     /// 갱신 간격이 주기+60초를 넘었다: PC 절전으로 `minutes`분 기록 공백 (D044)
     Woke {
         minutes: i64,
@@ -149,7 +147,6 @@ pub struct Settings {
 
 pub type Clock = Box<dyn Fn() -> NaiveDateTime + Send>;
 pub type Sink = Box<dyn FnMut(Update) + Send>;
-type Analysis = JoinHandle<Result<(PathBuf, usize), AnalyzeError>>;
 
 /// 깨어남으로 보는 여유 (D044)
 const WAKE_SLACK: TimeDelta = TimeDelta::seconds(60);
@@ -171,8 +168,6 @@ pub struct Session {
     refreshed: NaiveDateTime,
     start_at: Option<NaiveDateTime>,
     stop_at: Option<NaiveDateTime>,
-    /// 완료 파일과 그 분석 스레드
-    analyses: Vec<(PathBuf, Analysis)>,
 }
 
 impl Session {
@@ -191,7 +186,6 @@ impl Session {
             refreshed: now,
             start_at: None,
             stop_at: None,
-            analyses: Vec::new(),
         }
     }
 
@@ -271,7 +265,6 @@ impl Session {
 
     /// 할 일(분석 끝, 깨어남, 예약, 갱신)을 하고 다음에 볼 때까지 기다릴 시간을 돌려준다.
     pub fn poll(&mut self) -> Duration {
-        self.collect_analyses(false);
         let now = (self.clock)();
         if self.recorder.is_some() {
             let gap = now - self.refreshed;
@@ -314,13 +307,12 @@ impl Session {
         }
     }
 
-    /// 기록 중이면 마지막 저장, 분석이 끝나기를 기다린다 (원본 【6-51】, 분석은 데몬이 아닌 스레드).
+    /// 기록 중이면 마지막 저장 (원본 【6-51】).
     pub fn quit(&mut self) {
         if let Some(mut recorder) = self.recorder.take() {
             self.finish_trips(&mut recorder);
             self.final_save(&mut recorder);
         }
-        self.collect_analyses(true);
     }
 
     /// 원본 【6-29】
@@ -408,38 +400,17 @@ impl Session {
     /// 원본 【6-36】【6-38】: 완료 전환 뒤 저장.
     fn auto_save(&mut self, recorder: &mut Recorder, now: NaiveDateTime) {
         recorder.source = self.source();
-        match recorder.rollover(now) {
-            Ok(Some(done)) => {
-                self.send(Update::Completed {
-                    done: done.clone(),
-                    live: recorder.live_path().to_owned(),
-                });
-                // 분석 중 설정이 바뀌어도 이 날짜는 완료 시점 기준 (원본)
-                let handle =
-                    spawn_analysis(done.clone(), self.settings.rules.clone(), self.source());
-                self.analyses.push((done, handle));
-            }
+        match recorder.rollover(now, &self.settings.rules) {
+            Ok(Some(done)) => self.send(Update::Completed {
+                done: done.path,
+                live: recorder.live_path().to_owned(),
+                analysis: done.analysis,
+            }),
             Ok(None) => {}
             Err(e) => self.send(Update::CompleteFailed(e)),
         }
         if let Err(e) = recorder.save(now) {
             self.send(Update::SaveFailed(e));
-        }
-    }
-
-    /// 끝난 분석을 알린다. `wait`면 모두 끝나기를 기다린다.
-    fn collect_analyses(&mut self, wait: bool) {
-        let mut i = 0;
-        while i < self.analyses.len() {
-            if wait || self.analyses[i].1.is_finished() {
-                let (done, handle) = self.analyses.remove(i);
-                let result = handle
-                    .join()
-                    .unwrap_or_else(|e| std::panic::resume_unwind(e));
-                self.send(Update::Analyzed { done, result });
-            } else {
-                i += 1;
-            }
         }
     }
 

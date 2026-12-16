@@ -1,12 +1,12 @@
-//! `_완료` → `_분석완료`가 대진여객운행분석기 v2.4 결과(`fixtures/analysis/*_분석완료.xlsx`)와 셀 단위로 같은지 (D004).
+//! `_완료`의 노선 분석 탭이 대진여객운행분석기 v2.4 결과(`fixtures/analysis/*_분석완료.xlsx`)와 셀 단위로 같은지 (D004, D092).
 
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
 use calamine::{BorderStyle, Data, FillPattern, Reader, Style, Xlsx, open_workbook};
-use dbr_core::analyze::{AnalyzeError, Cell, RouteRules, analyze, analyze_day_file};
-use dbr_core::xlsx::{column_widths, read_done, sheet_xml, zip_text};
+use dbr_core::analyze::{Cell, RouteRules, analyze};
+use dbr_core::xlsx::{column_widths, read_done, sheet_xml, write_live, zip_text};
 use quick_xml::XmlVersion;
 use quick_xml::events::Event;
 
@@ -263,16 +263,22 @@ fn conditional_formats(path: &Path, sheet: &str) -> Vec<String> {
 fn analyze_format_matches_v24_golden() {
     let dir = temp_dir("analyze-format");
     for (day, illegal) in [("20261202", 1), ("20261205", 30), ("20261206", 2)] {
-        let done = dir.join(format!("대진여객운행기록_{day}_완료.xlsx"));
-        fs::copy(fixture(&format!("대진여객운행기록_{day}_완료.xlsx")), &done).unwrap();
-        let (out, got_illegal) = analyze_day_file(&done, &default_rules(), None).unwrap();
-        assert_eq!(got_illegal, illegal, "{day} 불법 횟수");
-        assert!(out.ends_with(format!("대진여객운행기록_{day}_분석완료.xlsx")));
+        // 기록 프로그램처럼 원자료 탭 뒤에 분석 탭을 쓴다 (열 폭은 원자료 탭에서)
+        let (records, _) =
+            read_done(&fixture(&format!("대진여객운행기록_{day}_완료.xlsx"))).unwrap();
+        let analysis = analyze(records.clone(), &[], &default_rules()).unwrap();
+        assert_eq!(analysis.illegal, illegal, "{day} 불법 횟수");
+        let out = dir.join(format!("대진여객운행기록_{day}_완료.xlsx"));
+        let data = vec![(
+            format!("{day} 전체데이터(시간순)"),
+            records.iter().collect(),
+        )];
+        write_live(&data, &[], Some(&analysis), None, &out).unwrap();
         let want = fixture(&format!("대진여객운행기록_{day}_분석완료.xlsx"));
 
         let (got_cells, want_cells) = (golden(&out), golden(&want));
-        assert_eq!(got_cells.len(), want_cells.len(), "{day} 시트 수");
-        for ((name, g), (want_name, w)) in got_cells.iter().zip(&want_cells) {
+        assert_eq!(got_cells.len(), want_cells.len() + 1, "{day} 시트 수");
+        for ((name, g), (want_name, w)) in got_cells[1..].iter().zip(&want_cells) {
             assert_eq!(name, want_name, "{day} 시트 순서");
             assert_eq!(g, w, "{day} {name} 칸 값·수식");
 
@@ -308,50 +314,6 @@ fn analyze_format_matches_v24_golden() {
             );
         }
     }
-    fs::remove_dir_all(&dir).unwrap();
-}
-
-/// 머리글과 기록 한 행짜리 `_완료` 파일
-fn write_done(path: &Path, time: &str) {
-    let mut wb = rust_xlsxwriter::Workbook::new();
-    let ws = wb.add_worksheet();
-    for (c, v) in (0u16..).zip(dbr_core::xlsx::DATA_COLS) {
-        ws.write_string(0, c, v).expect("머리글");
-    }
-    for (c, v) in (0u16..).zip([time, "운행시작", "정류소", "143", "서울70사0000"]) {
-        ws.write_string(1, c, v).expect("기록");
-    }
-    wb.save(path).expect("저장");
-}
-
-#[test]
-fn analyze_format_failure_removes_temp_and_keeps_done() {
-    let dir = temp_dir("analyze-fail");
-    let done = dir.join("대진여객운행기록_20261202_완료.xlsx");
-    let out = dir.join("대진여객운행기록_20261202_분석완료.xlsx");
-    let tmp = dir.join("~분석중_대진여객운행기록_20261202_분석완료.xlsx");
-    write_done(&done, "깨진 시각");
-    let before = fs::read(&done).unwrap();
-    fs::write(&tmp, b"half").unwrap(); // 앞선 실패로 남은 임시 파일
-
-    let err = analyze_day_file(&done, &default_rules(), None).unwrap_err();
-    assert!(matches!(err, AnalyzeError::BadTime(_)), "{err}");
-    assert!(!tmp.exists() && !out.exists());
-    assert_eq!(fs::read(&done).unwrap(), before);
-    fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn analyze_format_never_overwrites_existing_analysis() {
-    let dir = temp_dir("analyze-exists");
-    let done = dir.join("대진여객운행기록_20261202_완료.xlsx");
-    let out = dir.join("대진여객운행기록_20261202_분석완료.xlsx");
-    write_done(&done, "2026-12-02 05:00:00");
-    fs::write(&out, b"keep").unwrap();
-
-    let err = analyze_day_file(&done, &default_rules(), None).unwrap_err();
-    assert!(matches!(err, AnalyzeError::Exists(_)), "{err}");
-    assert_eq!(fs::read(&out).unwrap(), b"keep");
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -508,27 +470,4 @@ fn missing_rows_in_real_days_keep_cars() {
         total += want;
     }
     assert_eq!(total, 6);
-}
-
-#[test]
-fn analyze_day_file_reads_observed_sheet() {
-    let dir = temp_dir("analyze-observed");
-    let done = dir.join("대진여객운행기록_20261209_완료.xlsx");
-    let records = [
-        rec(&t("08:00"), "운행시작", "A (01001)"),
-        rec(&t("10:00"), "운행시작", "A (01001)"),
-        rec(&t("12:00"), "운행종료", "F (01006)"),
-    ];
-    let observed = rec(&t("09:55"), "도착 누락", "C (01003) · 3번째");
-    let sheet = vec![("2026-12-09".to_owned(), records.iter().collect())];
-    dbr_core::xlsx::write_live(&sheet, &[&observed], None, &done).unwrap();
-    let (out, illegal) = analyze_day_file(&done, &rules(2), None).unwrap();
-    assert_eq!(illegal, 1);
-    let mut wb: Xlsx<_> = open_workbook(&out).unwrap();
-    let range = wb.worksheet_range("R").unwrap();
-    assert_eq!(
-        range.get_value((2, 2)),
-        Some(&Data::String("C (01003) · 3번째".into()))
-    );
-    fs::remove_dir_all(&dir).unwrap();
 }

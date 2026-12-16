@@ -129,7 +129,11 @@ pub fn read_done(path: &Path) -> Result<(Vec<Record>, Widths), ReadError> {
         let Some((rows, _)) = range.end() else {
             continue;
         };
-        if name == OBSERVED_SHEET || (0..).zip(DATA_COLS).any(|(c, h)| cell(&range, 0, c) != h) {
+        // 누락 관찰·노선 분석 탭(6번째 머리글이 있음)은 기록이 아니다
+        if name == OBSERVED_SHEET
+            || !cell(&range, 0, 5).is_empty()
+            || (0..).zip(DATA_COLS).any(|(c, h)| cell(&range, 0, c) != h)
+        {
             continue;
         }
         first.get_or_insert(name);
@@ -137,21 +141,6 @@ pub fn read_done(path: &Path) -> Result<(Vec<Record>, Widths), ReadError> {
     }
     let first = first.ok_or(ReadError::NoDataSheet)?;
     Ok((records, column_widths(path, &first)?))
-}
-
-/// `_완료` 파일의 [`OBSERVED_SHEET`] 기록 (D093). 시트가 없으면 빈 목록.
-///
-/// # Errors
-/// 파일을 열거나 읽지 못하면 `Xlsx`.
-pub fn read_observed(path: &Path) -> Result<Vec<Record>, ReadError> {
-    let mut wb: Xlsx<_> = open_workbook(path)?;
-    if !wb.sheet_names().iter().any(|n| n == OBSERVED_SHEET) {
-        return Ok(Vec::new());
-    }
-    let range = wb.worksheet_range(OBSERVED_SHEET)?;
-    Ok(range
-        .end()
-        .map_or_else(Vec::new, |(rows, _)| range_records(&range, rows)))
 }
 
 // shortcut: 숫자·날짜 칸은 Display 문자열로 읽는다(pandas와 표기가 다를 수 있음). 기록 프로그램은 모두 문자열로 쓴다.
@@ -371,20 +360,12 @@ fn sheet_styles(sheet: &RouteSheet) -> Vec<[Option<Style>; 8]> {
     grid
 }
 
-/// 분석 결과를 노선별 탭으로 쓴다. `widths`는 원본 첫 데이터 시트의 열 폭.
-///
-/// # Errors
-/// 시트 이름·쓰기 오류.
-pub fn write_analysis(
+/// 분석 결과를 노선별 탭으로 쓴다 (원본 【5-A】 v2.4). `widths`는 첫 데이터 시트의 열 폭.
+fn write_route_sheets(
+    wb: &mut Workbook,
     analysis: &Analysis,
     widths: &[(u16, f64)],
-    source: Option<&Source>,
-    path: &Path,
 ) -> Result<(), rust_xlsxwriter::XlsxError> {
-    let mut wb = Workbook::new();
-    if let Some(src) = source {
-        write_source_sheet(&mut wb, src)?;
-    }
     for sheet in &analysis.sheets {
         let ws = wb.add_worksheet();
         ws.set_name(&sheet.name)?;
@@ -456,22 +437,25 @@ pub fn write_analysis(
             ws.ignore_error_range(1, 5, last_row, last_col, IgnoreError::FormulaDiffers)?;
         }
     }
-    wb.save(path)
+    Ok(())
 }
 
 /// 실시간·완료 기록 파일을 쓴다 (원본 【6-39】 `_core_excel_save`의 쓰기, 【6-41】 `_axs`).
 /// `sheets`: (시트 이름, 기록들) 순서대로. 기록이 없는 시트는 머리글만 쓰고 꾸미지 않는다(원본 빈 표).
-/// `observed`가 있으면 맨 뒤에 [`OBSERVED_SHEET`] (D093).
+/// `observed`가 있으면 그 뒤에 [`OBSERVED_SHEET`] (D093), `analysis`가 있으면 맨 뒤에 노선별 분석 탭 (`_완료`, D092).
 ///
 /// # Errors
 /// 시트 이름·쓰기 오류.
 pub fn write_live(
     sheets: &[(String, Vec<&Record>)],
     observed: &[&Record],
+    analysis: Option<&Analysis>,
     source: Option<&Source>,
     path: &Path,
 ) -> Result<(), rust_xlsxwriter::XlsxError> {
     let mut wb = Workbook::new();
+    // 첫 데이터 시트의 열 폭: 분석 탭이 이어받는다 (원본 v2.4는 원본 파일의 열 폭을 복사)
+    let mut first_widths: Vec<(u16, f64)> = Vec::new();
     if let Some(src) = source {
         write_source_sheet(&mut wb, src)?;
     }
@@ -519,8 +503,15 @@ pub fn write_live(
                 _ => longest + 5,
             };
             #[expect(clippy::cast_precision_loss, reason = "열 폭은 255 이하")]
-            set_width(ws, c, width as f64)?;
+            let width = width as f64;
+            set_width(ws, c, width)?;
+            if first_widths.len() < DATA_COLS.len() && name != OBSERVED_SHEET {
+                first_widths.push((c, width));
+            }
         }
+    }
+    if let Some(analysis) = analysis {
+        write_route_sheets(&mut wb, analysis, &first_widths)?;
     }
     wb.save(path)
 }
