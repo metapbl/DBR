@@ -957,9 +957,10 @@ fn open_trip_is_observed_when_recording_stops() {
     let mut judge = Judge::new(at(14, 0));
     init(&server, &mut client, &mut judge, &[("R1", "가")]);
     look_once(&server, &mut client, &mut judge);
+    // 도착이 아니라 끈 때의 위치라는 표시 (D095)
     assert_eq!(
         rows(&judge.finish()),
-        [row("13:50", "도착 누락", "A (01001)")]
+        [row("13:50", "도착 누락", "A (01001) · 기록 중지")]
     );
     assert_eq!(rows(&judge.finish()), []);
 }

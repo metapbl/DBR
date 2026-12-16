@@ -330,12 +330,21 @@ impl Judge {
     }
 
     /// 기록 중지·프로그램 종료: 열린 바퀴는 도착 누락으로 남기고 바퀴 상태를 비운다.
+    /// 그 위치는 도착이 아니라 끈 때의 위치이므로 정류소 칸에 [`STOPPED_MARK`]를 붙인다 (D095).
     /// 다시 시작하면 노선 위치를 처음 받는 것과 같다 (D093, D094).
     pub fn finish(&mut self) -> Vec<Event> {
-        close_trips(&mut self.trips, &mut self.events, |_, _| true);
+        let mut closed = Vec::new();
+        close_trips(&mut self.trips, &mut closed, |_, _| true);
         self.trips.clear();
         self.watched.clear();
-        std::mem::take(&mut self.events)
+        for e in &mut closed {
+            if let Event::Observed(r) = e {
+                r.stop.push_str(STOPPED_MARK);
+            }
+        }
+        let mut events = std::mem::take(&mut self.events);
+        events.append(&mut closed);
+        events
     }
 
     /// 갱신 한 번 (원본 【6-34】). `now`: 이 갱신의 시각.
@@ -633,6 +642,8 @@ fn close_trips(
     events.extend(closed.into_iter().map(Event::Observed));
 }
 
+/// 기록 중지·종료로 남긴 도착 누락의 정류소 칸 끝 표시 (D095)
+pub const STOPPED_MARK: &str = " · 기록 중지";
 /// 노선 위치를 처음 받을 때 출발로 남기는 정류소 수 (1번째만)
 const FIRST_LOOK_STOPS: usize = 1;
 /// 정류소가 이만큼 뒤로 가면 종점을 지난 새 바퀴 (1~2개는 GPS 튐)
