@@ -6,12 +6,12 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-use calamine::{Data, Reader, Xlsx, XlsxError, open_workbook};
+use calamine::{Data, Range, Reader, Xlsx, XlsxError, open_workbook};
 use quick_xml::XmlVersion;
 use quick_xml::events::Event;
 use rust_xlsxwriter::{
     ConditionalFormatFormula, Format, FormatAlign, FormatBorder, FormatPattern, FormatUnderline,
-    Formula, Url, Workbook,
+    Formula, IgnoreError, Url, Workbook,
 };
 use zip::ZipArchive;
 use zip::result::ZipError;
@@ -129,26 +129,49 @@ pub fn read_done(path: &Path) -> Result<(Vec<Record>, Widths), ReadError> {
         let Some((rows, _)) = range.end() else {
             continue;
         };
-        // shortcut: 숫자·날짜 칸은 Display 문자열로 읽는다(pandas와 표기가 다를 수 있음). 기록 프로그램은 모두 문자열로 쓴다.
-        let cell = |r: u32, c: u32| {
-            range
-                .get_value((r, c))
-                .map_or_else(String::new, Data::to_string)
-        };
-        if name == OBSERVED_SHEET || (0..).zip(DATA_COLS).any(|(c, h)| cell(0, c) != h) {
+        if name == OBSERVED_SHEET || (0..).zip(DATA_COLS).any(|(c, h)| cell(&range, 0, c) != h) {
             continue;
         }
         first.get_or_insert(name);
-        records.extend((1..=rows).map(|r| Record {
-            time: cell(r, 0),
-            kind: cell(r, 1),
-            stop: cell(r, 2),
-            route: cell(r, 3),
-            car: cell(r, 4),
-        }));
+        records.extend(range_records(&range, rows));
     }
     let first = first.ok_or(ReadError::NoDataSheet)?;
     Ok((records, column_widths(path, &first)?))
+}
+
+/// `_완료` 파일의 [`OBSERVED_SHEET`] 기록 (D093). 시트가 없으면 빈 목록.
+///
+/// # Errors
+/// 파일을 열거나 읽지 못하면 `Xlsx`.
+pub fn read_observed(path: &Path) -> Result<Vec<Record>, ReadError> {
+    let mut wb: Xlsx<_> = open_workbook(path)?;
+    if !wb.sheet_names().iter().any(|n| n == OBSERVED_SHEET) {
+        return Ok(Vec::new());
+    }
+    let range = wb.worksheet_range(OBSERVED_SHEET)?;
+    Ok(range
+        .end()
+        .map_or_else(Vec::new, |(rows, _)| range_records(&range, rows)))
+}
+
+// shortcut: 숫자·날짜 칸은 Display 문자열로 읽는다(pandas와 표기가 다를 수 있음). 기록 프로그램은 모두 문자열로 쓴다.
+fn cell(range: &Range<Data>, r: u32, c: u32) -> String {
+    range
+        .get_value((r, c))
+        .map_or_else(String::new, Data::to_string)
+}
+
+/// 2행부터 `rows`행까지 A~E열을 기록으로
+fn range_records(range: &Range<Data>, rows: u32) -> Vec<Record> {
+    (1..=rows)
+        .map(|r| Record {
+            time: cell(range, r, 0),
+            kind: cell(range, r, 1),
+            stop: cell(range, r, 2),
+            route: cell(range, r, 3),
+            car: cell(range, r, 4),
+        })
+        .collect()
 }
 
 /// 시트의 열 폭 (`<cols>`). calamine이 열 폭을 읽지 않아 시트 XML에서 읽는다.
@@ -418,7 +441,20 @@ pub fn write_analysis(
             set_width(ws, col, w)?;
         }
         set_width(ws, 1, 18.0)?; // 기록 프로그램(운행시작/종료 18 고정)과 같은 폭, "운행시작 (n회)" 표시 공간
+        // 정류소 순번("… · 23번째")·"판정 불가"가 잘리지 않는 폭 (D093)
+        let stop = widths
+            .iter()
+            .find(|&&(c, _)| c == 2)
+            .map_or(0.0, |&(_, w)| w);
+        set_width(ws, 2, stop.max(42.0))?;
         set_width(ws, 6, 13.0)?; // "바퀴 수 미달"이 잘리지 않는 폭
+        if sheet.judge {
+            set_width(ws, 7, 10.0)?;
+        }
+        if sheet.rows.iter().any(crate::analyze::is_missing) {
+            // 누락 행 근처의 다른 수식에 초록 삼각형이 뜨지 않게
+            ws.ignore_error_range(1, 5, last_row, last_col, IgnoreError::FormulaDiffers)?;
+        }
     }
     wb.save(path)
 }
