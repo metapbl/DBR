@@ -25,7 +25,8 @@ use eframe::egui::{
 use eframe::egui::emath::GuiRounding as _;
 
 use crate::dialogs::{
-    self, IntervalDialog, KeyAction, KeyDialog, Outcome, RulesDialog, ScheduleDialog,
+    self, IntervalDialog, KeyAction, KeyDialog, Outcome, ReanalyzeDialog, RulesDialog,
+    ScheduleDialog,
 };
 use crate::images;
 use crate::keys::{self, Keys, Verdict};
@@ -40,7 +41,12 @@ const BODY: f32 = 13.5;
 
 /// 메뉴 항목 (F11 메뉴 재편, D049). 기록 중이면 [기록]의 앞 두 항목은 "기록 중지"·"예약 기록 중지".
 /// 노선 고르기는 메뉴가 아니라 지도 왼쪽 노선 목록이다 (D085).
-pub const MENU_RECORD: [&str; 3] = ["기록 시작", "예약 기록 시작", "프로그램 종료"];
+pub const MENU_RECORD: [&str; 4] = [
+    "기록 시작",
+    "예약 기록 시작",
+    "기록 파일 다시 분석…",
+    "프로그램 종료",
+];
 pub const MENU_SETTINGS: [&str; 6] = [
     "인증키 입력",
     "갱신주기 입력",
@@ -156,6 +162,8 @@ pub struct App {
     route_types: HashMap<String, String>,
     /// 노선 목록 패널이 펼쳐져 있다
     routes_open: bool,
+    /// 이름과 운행 대수가 다 들어가는 노선 목록 폭. 그릴 때마다 다시 재어 다음 그림에 쓴다
+    routes_need: f32,
     /// 노선 준비가 끝났다 (원본 `routes_ready`)
     ready: bool,
     /// 기록 중인 실시간 파일 (기록 중이 아니면 `None`)
@@ -184,6 +192,7 @@ pub struct App {
     interval_dialog: Option<IntervalDialog>,
     schedule_dialog: Option<ScheduleDialog>,
     rules_dialog: Option<RulesDialog>,
+    reanalyze_dialog: Option<ReanalyzeDialog>,
     /// 예·아니오 확인 창
     confirm: Option<Confirm>,
     /// 시작·중지 예약 시각 (작업 스레드도 같은 값을 들고 시각이 되면 알린다)
@@ -394,6 +403,7 @@ impl App {
             route_list: Vec::new(),
             route_types: HashMap::new(),
             routes_open: true,
+            routes_need: 0.0,
             ready: false,
             live: None,
             map_route: None,
@@ -411,6 +421,7 @@ impl App {
             interval_dialog: None,
             schedule_dialog: None,
             rules_dialog: None,
+            reanalyze_dialog: None,
             confirm: None,
             start_at: None,
             stop_at: None,
@@ -560,11 +571,17 @@ impl App {
                 }
                 // 영업일이 바뀌면 경로 표시·[파일열기]·[폴더열기]도 새 실시간 파일로 (원본 【6-8】)
                 Update::Completed { live, .. } => self.live = Some(live),
+                Update::RecordFiles(files) => {
+                    if let Some(dialog) = &mut self.reanalyze_dialog {
+                        dialog.files = Some(files);
+                    }
+                }
                 Update::Judge(_)
                 | Update::SaveFailed(_)
                 | Update::CompleteFailed(_)
                 | Update::Woke { .. }
                 | Update::ConfigFailed(_)
+                | Update::Reanalyzed { .. }
                 | Update::KeysChecked { .. } => {}
             }
         }
@@ -688,6 +705,16 @@ impl App {
                     }
                 }
                 Outcome::Close => self.schedule_dialog = None,
+            }
+        }
+        if let Some(dialog) = &mut self.reanalyze_dialog {
+            match dialog.show(ctx) {
+                Outcome::Open => {}
+                Outcome::Ok(path) => {
+                    self.reanalyze_dialog = None;
+                    self.send(Command::Reanalyze(path));
+                }
+                Outcome::Close => self.reanalyze_dialog = None,
             }
         }
         if let Some(dialog) = &mut self.rules_dialog {
@@ -1001,9 +1028,12 @@ impl App {
                 });
             return;
         }
+        // 기본 폭, 이름과 운행 대수가 안 들어가면 그만큼 넓힌다
+        let w = (ROUTES_W * text_k(ui)).max(self.routes_need);
+        self.routes_need = 0.0;
         Panel::left("routes")
             .resizable(false)
-            .exact_size(ROUTES_W * text_k(ui))
+            .exact_size(w)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.strong("노선 목록");
@@ -1032,16 +1062,19 @@ impl App {
                         ui.add_space(4.0);
                         ui.weak(label);
                         for (id, name) in routes {
-                            self.route_row(ui, id, name, unlocked);
+                            self.route_row(ui, id, name, unlocked, w);
                         }
                     }
                 });
             });
+        if self.routes_need > w {
+            ui.ctx().request_repaint();
+        }
     }
 
     /// 노선 한 줄 (D085·D089): 체크한 노선은 속찬 점·굵은 이름, 안 한 노선은 빈 점·흐린 이름,
     /// 지금 지도로 보는 노선은 줄 전체 배경. 체크 상자·점·이름은 줄 가운데에 맞춘다
-    fn route_row(&mut self, ui: &mut Ui, id: &str, name: &str, unlocked: bool) {
+    fn route_row(&mut self, ui: &mut Ui, id: &str, name: &str, unlocked: bool, panel_w: f32) {
         let checked = self.config.selected.iter().any(|(i, _)| i == id);
         let on = checked && self.map_route.as_deref() == Some(name);
         let h = ui.spacing().interact_size.y;
@@ -1083,14 +1116,24 @@ impl App {
             } else {
                 RichText::new(name).color(weak)
             };
-            ui.add(egui::Label::new(label).selectable(false));
+            let name_right = ui
+                .add(egui::Label::new(label).selectable(false))
+                .rect
+                .right();
             if self.recording()
                 && checked
                 && let Some(m) = self.maps.get(name)
             {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.weak(format!("{}대", m.running()));
-                });
+                let count = ui
+                    .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.weak(format!("{}대", m.running()))
+                    })
+                    .inner
+                    .rect;
+                // 줄 밖 여백은 패널 폭에서 줄 폭을 뺀 만큼
+                let content =
+                    name_right - rect.left() + ui.spacing().item_spacing.x + count.width();
+                self.routes_need = self.routes_need.max(panel_w - rect.width() + content);
             }
         });
         if !checked {
@@ -1174,6 +1217,11 @@ impl App {
         }
         ui.separator();
         if ui.button(MENU_RECORD[2]).clicked() {
+            self.reanalyze_dialog = Some(ReanalyzeDialog::default());
+            self.send(Command::RecordFiles);
+        }
+        ui.separator();
+        if ui.button(MENU_RECORD[3]).clicked() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }

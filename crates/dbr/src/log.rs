@@ -67,6 +67,15 @@ pub fn lines(update: &Update) -> Vec<String> {
             }
             .into(),
         ],
+        Update::Reanalyzed { src, result } => vec![match result {
+            Ok(done) => format!(
+                "[분석] 다시 분석: {} → {} (불법 {}회)",
+                file_name(src),
+                file_name(&done.path),
+                done.analysis.as_ref().map_or(0, |n| *n)
+            ),
+            Err(e) => format!("[경고] 다시 분석 실패: {}: {e}", file_name(src)),
+        }],
         // 원본은 확인 창 (화면이 띄운다), 중지 줄은 중지를 누른 화면이 쓴다
         // 인증키 확인 결과·API 현황은 창이, 갱신 시각은 상태 줄이 보인다
         Update::NotReady
@@ -75,6 +84,7 @@ pub fn lines(update: &Update) -> Vec<String> {
         | Update::Stopped
         | Update::KeysChecked { .. }
         | Update::ApiStats { .. }
+        | Update::RecordFiles(_)
         | Update::Refreshed { .. } => Vec::new(),
     }
 }
@@ -308,13 +318,15 @@ mod tests {
         let record = Record {
             time: "2026-12-09 14:00:00".into(),
             kind: "도착 누락".into(),
-            stop: "C (01003) · 3번째".into(),
+            stop: "C (01003) · 3번째 정류소".into(),
             route: "143".into(),
             car: "서울74사1234".into(),
         };
         assert_eq!(
             lines(&Update::Judge(Event::Observed(record))),
-            ["☆ 143 서울74사1234 → [도착 누락] 마지막 확인 C (01003) · 3번째 2026-12-09 14:00:00"]
+            [
+                "☆ 143 서울74사1234 → [도착 누락] 마지막 확인 C (01003) · 3번째 정류소 2026-12-09 14:00:00"
+            ]
         );
     }
 

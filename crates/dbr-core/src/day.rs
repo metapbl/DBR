@@ -34,7 +34,36 @@ pub fn live_name(now: NaiveDateTime) -> String {
 /// 완료 파일 경로. 같은 이름이 있으면 `_완료_1`, `_완료_2` … 처음 비어 있는 이름 (기존 파일을 덮어쓰지 않는다, D014).
 #[must_use]
 pub fn done_path(dir: &Path, day: NaiveDate) -> PathBuf {
-    let stem = format!("{PREFIX}{}_완료", day.format("%Y%m%d"));
+    free_path(dir, &format!("{PREFIX}{}_완료", day.format("%Y%m%d")))
+}
+
+/// 다시 분석한 완료 파일 경로 `…_완료_v2.xlsx`, 있으면 `_v2_1` … (D105)
+#[must_use]
+pub fn v2_path(dir: &Path, day: NaiveDate) -> PathBuf {
+    free_path(dir, &format!("{PREFIX}{}_완료_v2", day.format("%Y%m%d")))
+}
+
+/// `dir`의 기록 파일(`대진여객운행기록_….xlsx`, 임시 이름 빼고), 이름 역순(새 것부터). 폴더를 못 읽으면 빈 목록.
+#[must_use]
+pub fn record_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"))
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(PREFIX))
+        })
+        .collect();
+    files.sort_by(|a, b| b.cmp(a));
+    files
+}
+
+/// `stem.xlsx`, 있으면 `stem_1.xlsx` … 처음 비어 있는 이름
+fn free_path(dir: &Path, stem: &str) -> PathBuf {
     let mut path = dir.join(format!("{stem}.xlsx"));
     let mut n = 1;
     while path.exists() {

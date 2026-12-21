@@ -2,6 +2,7 @@
 //!
 //! 원본의 경고 팝업은 창 안의 빨간 글씨로 보인다 (창 위에 창을 겹치지 않으려고).
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::{Local, NaiveDate, NaiveDateTime};
@@ -350,6 +351,57 @@ impl IntervalDialog {
                     Outcome::Open
                 }
             },
+            Some(false) => Outcome::Close,
+            None if cancelled(&response) => Outcome::Close,
+            None => Outcome::Open,
+        }
+    }
+}
+
+/// 기록 파일 다시 분석 창 (D105): 기록 폴더의 기록 파일 하나를 골라 새 `_완료_v2`로
+#[derive(Default)]
+pub struct ReanalyzeDialog {
+    /// 세션이 보낸 기록 파일, 새 것부터 (받기 전 `None`)
+    pub files: Option<Vec<PathBuf>>,
+    pick: Option<usize>,
+}
+
+impl ReanalyzeDialog {
+    pub fn show(&mut self, ctx: &egui::Context) -> Outcome<PathBuf> {
+        let mut pressed = None;
+        let response = modal(ctx, "reanalyze_dialog").show(ctx, |ui| {
+            ui.set_width(420.0 * crate::app::text_k(ui));
+            if title_bar(ui, "기록 파일 다시 분석") {
+                pressed = Some(false);
+            }
+            ui.label("고른 파일을 바퀴당 한 행으로 다시 분석해 같은 폴더에 `_완료_v2` 파일을 새로 만듭니다. 원래 파일은 그대로 둡니다.");
+            match &self.files {
+                None => {
+                    ui.label("기록 파일을 찾는 중…");
+                }
+                Some(files) if files.is_empty() => {
+                    ui.label("기록 폴더에 기록 파일이 없습니다.");
+                }
+                Some(files) => {
+                    egui::ScrollArea::vertical()
+                        .max_height(240.0 * crate::app::text_k(ui))
+                        .show(ui, |ui| {
+                            for (i, f) in files.iter().enumerate() {
+                                let name = f.file_name().unwrap_or_default().to_string_lossy();
+                                if ui.selectable_label(self.pick == Some(i), name).clicked() {
+                                    self.pick = Some(i);
+                                }
+                            }
+                        });
+                }
+            }
+            pressed = ok_cancel(ui, "다시 분석", "닫기").or(pressed);
+        });
+        match pressed {
+            Some(true) => self
+                .pick
+                .and_then(|i| self.files.as_ref()?.get(i).cloned())
+                .map_or(Outcome::Open, Outcome::Ok),
             Some(false) => Outcome::Close,
             None if cancelled(&response) => Outcome::Close,
             None => Outcome::Open,

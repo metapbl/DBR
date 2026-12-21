@@ -15,6 +15,24 @@ use crate::xlsx::Record;
 /// 노선 검색에서 고르는 운수사 (원본 `CORP_NAME`).
 pub const CORP_NAME: &str = "대진여객";
 
+/// 노선 종류 이름 (원본 【2-6】 `ROUTE_TYPE_LABEL`)
+#[must_use]
+pub fn type_label(rtype: &str) -> &'static str {
+    match rtype {
+        "1" => "공항",
+        "2" => "마을",
+        "3" => "간선",
+        "4" => "지선",
+        "5" => "순환",
+        "6" => "광역",
+        "7" => "인천",
+        "8" => "경기",
+        "9" => "폐지",
+        "0" => "공용",
+        _ => "기타",
+    }
+}
+
 /// 판정이 알리는 일. 화면은 이것으로 로그·기록 표를 만든다.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -330,7 +348,7 @@ impl Judge {
     }
 
     /// 기록 중지·프로그램 종료: 열린 바퀴는 도착 누락으로 남기고 바퀴 상태를 비운다.
-    /// 그 위치는 도착이 아니라 끈 때의 위치이므로 정류소 칸에 [`STOPPED_MARK`]를 붙인다 (D095).
+    /// 그 위치는 도착이 아니라 끈 때의 위치이므로 정류소 칸에 [`STOPPED_MARK`]를 붙이고, 분석 탭 도착은 채우지 않는다 (D095, D102).
     /// 다시 시작하면 노선 위치를 처음 받는 것과 같다 (D093, D094).
     pub fn finish(&mut self) -> Vec<Event> {
         let mut closed = Vec::new();
@@ -393,11 +411,11 @@ impl Judge {
             Reply::Items(items) => items,
         };
         let first_look = self.watched.insert(rid.to_owned());
-        if buses.is_empty() {
+        let empty = buses.is_empty();
+        if empty {
             self.events.push(Event::MapCleared {
                 route: route.name.clone(),
             });
-            self.suspend_if_closed(api, route, now);
         } else {
             self.departures(route, &buses, now, first_look);
             // 구간 속도: 지도용 (원본도 판정에는 쓰지 않는다)
@@ -422,7 +440,7 @@ impl Judge {
             Reply::NoData => {
                 // 원본 fetch_api는 POS2 결과 없음이면 첫차를 묻는다 (값은 쓰지 않음)
                 self.fetch(api, Endpoint::Rinf, &[("busRouteId", rid)]);
-                return;
+                Vec::new()
             }
             Reply::Failed { .. } => {
                 self.events.push(Event::Skipped {
@@ -452,6 +470,10 @@ impl Judge {
             let place = format!("{} ({})", route.last.name, route.last.ars);
             self.record(true, bus, route, place, status, now);
             self.last_logs.insert(key, now);
+        }
+        // 막차는 종점에 들어가며 POS1에서 빠지므로 운행 종료는 같은 갱신의 도착 판정 뒤에 본다 (D099)
+        if empty {
+            self.suspend_if_closed(api, route, now);
         }
     }
 
@@ -485,7 +507,7 @@ impl Judge {
             let place = if at == 0 {
                 format!("{} ({ars})", stop.name)
             } else {
-                format!("{} ({ars}) · {}번째", stop.name, at + 1)
+                format!("{} ({ars}) · {}번째 정류소", stop.name, at + 1)
             };
             let last = Record {
                 time: format_datetm(bus.get("dataTm").map(String::as_str), now),
@@ -521,12 +543,22 @@ impl Judge {
     }
 
     /// 버스가 없을 때: 운행 시간(첫차 5분 전 ~ 막차 30분 뒤) 밖이면 첫차 5분 전까지 위치 조회를 멈춘다.
+    /// 열린 바퀴가 있으면 마지막으로 본 뒤 남은 예상 시간+30분까지 종점 도착을 기다리고, 지나면 도착 누락 (D093, D099).
     fn suspend_if_closed(&mut self, api: &mut Client, route: &Route, now: NaiveDateTime) {
         if in_service(route, now) {
             return;
         }
-        // 노선 운행이 끝났다: 열린 바퀴는 도착 누락 (D093)
-        close_trips(&mut self.trips, &mut self.events, |k, _| k.0 == route.id);
+        let overdue = |t: &Trip| now >= t.seen + TimeDelta::seconds(t.eta.max(0)) + LATE;
+        close_trips(&mut self.trips, &mut self.events, |k, t| {
+            k.0 == route.id && overdue(t)
+        });
+        if self
+            .trips
+            .iter()
+            .any(|(k, t)| k.0 == route.id && !t.arrived)
+        {
+            return;
+        }
         let first = match &route.first_bus {
             Some(f) if !f.is_empty() => Some(f.clone()),
             _ => self.first_bus_time(api, &route.id),

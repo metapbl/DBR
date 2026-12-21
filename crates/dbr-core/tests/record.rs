@@ -1,12 +1,13 @@
 //! 실시간 저장·완료 전환이 파이썬판 v1.60(`fixtures/live/`, `tools/make_live_golden.py`로 생성)과 같은지(완료 파일은 한 파일, D092), 잠금·덮어쓰기 처리.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use calamine::{Data, FillPattern, Reader, Xlsx, open_workbook};
 use chrono::NaiveDateTime;
 use dbr_core::analyze::RouteRules;
-use dbr_core::record::{Recorder, SaveError};
+use dbr_core::record::{Recorder, SaveError, reanalyze};
 use dbr_core::xlsx::{Record, SOURCE_SHEET, Source, column_widths, read_done};
 
 /// `tools/make_live_golden.py`의 `RECORDS`와 같다.
@@ -164,14 +165,15 @@ fn record_rollover_matches_python() {
         rec.live_path(),
         dir.join("대진여객운행기록_20261209_100005.xlsx")
     );
-    // 원자료 탭은 파이썬판 완료 파일의 날짜 시트와 같고 이름만 다르다, 뒤에 노선 분석 탭 (D092)
+    // 원자료 탭은 파이썬판 완료 파일의 날짜 시트와 같고 이름만 다르다, 앞에 노선 분석 탭·맨 뒤 출처 (D092, D101)
     let mut got = sheets(&done);
     let tabs: Vec<&str> = got.iter().map(|s| s.0.as_str()).collect();
     assert_eq!(
         tabs,
-        [SOURCE_SHEET, "2026-12-08 전체데이터(시간순)", "143", "1113"]
+        ["143", "1113", "2026-12-08 전체데이터(시간순)", SOURCE_SHEET]
     );
-    got.truncate(2);
+    got.drain(..2);
+    got.reverse();
     got[1].0 = "2026-12-08".into();
     assert_eq!(got, sheets(&fixture("live/done.xlsx")));
     assert_eq!(
@@ -216,7 +218,7 @@ fn record_rollover_without_live_file_keeps_past_days_only() {
         .unwrap()
         .path;
     assert_eq!(done, dir.join("대진여객운행기록_20261208_완료.xlsx"));
-    assert_eq!(names(&done)[0], "2026-12-08 전체데이터(시간순)");
+    assert!(names(&done).contains(&"2026-12-08 전체데이터(시간순)".to_owned()));
     assert_eq!(rec.records(), [record(RECORDS[3])]);
     rec.save(at("2026-12-09 10:00:00")).unwrap();
     assert_eq!(names(rec.live_path()), ["2026-12-09"]);
@@ -235,7 +237,7 @@ fn record_observed_sheet_follows_business_day() {
         record([
             time,
             "도착 누락",
-            "C (01003) · 3번째",
+            "C (01003) · 3번째 정류소",
             "143",
             "서울74사1234",
         ])
@@ -271,10 +273,81 @@ fn record_observed_sheet_follows_business_day() {
     );
     assert_eq!(
         names(&done),
-        ["2026-12-08 전체데이터(시간순)", "누락 관찰", "143", "1113"]
+        ["143", "1113", "2026-12-08 전체데이터(시간순)", "누락 관찰"]
     );
     assert_eq!(observed(rec.live_path()), ["2026-12-09 03:20:00"]);
     assert!(!rec.unsaved());
+}
+
+#[test]
+fn reanalyze_writes_new_v2_file_and_keeps_original() {
+    // 기록 파일 다시 분석 (D105): 원래 파일은 그대로, 마지막 영업일 이름의 `_완료_v2`(있으면 `_v2_1`)
+    let dir = temp_dir("record-reanalyze");
+    let mut rec = Recorder::new(&dir, at("2026-12-09 03:30:00"), None);
+    for r in RECORDS {
+        rec.push(record(r));
+    }
+    rec.push_observed(record([
+        "2026-12-09 02:40:00",
+        "도착 누락",
+        "C (01003) · 3번째 정류소",
+        "143",
+        "서울74사1967",
+    ]));
+    rec.save(at("2026-12-09 03:30:00")).unwrap();
+    let before = fs::read(rec.live_path()).unwrap();
+    let done = reanalyze(rec.live_path(), &RouteRules::new(), &HashMap::new(), None).unwrap();
+    assert_eq!(
+        done.path,
+        dir.join("대진여객운행기록_20261209_완료_v2.xlsx")
+    );
+    assert_eq!(
+        fs::read(rec.live_path()).unwrap(),
+        before,
+        "원래 파일 그대로"
+    );
+    assert_eq!(
+        names(&done.path),
+        [
+            "110A고려대",
+            "143",
+            "1113",
+            "2026-12-08 전체데이터(시간순)",
+            "2026-12-09 전체데이터(시간순)",
+            "누락 관찰"
+        ]
+    );
+    let again = reanalyze(rec.live_path(), &RouteRules::new(), &HashMap::new(), None).unwrap();
+    assert_eq!(
+        again.path,
+        dir.join("대진여객운행기록_20261209_완료_v2_1.xlsx")
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn record_stop_column_fits_korean_text() {
+    // 한글은 2칸으로 잰다: 38자(한글 19자) → 한글 2칸 57 + 여유 4 = 61 (원본 덧셈 38 + 15 = 53보다 넓다)
+    let dir = temp_dir("record-stop-width");
+    let mut rec = Recorder::new(&dir, at("2026-12-09 10:00:00"), None);
+    rec.push(record(RECORDS[3]));
+    rec.push_observed(record([
+        "2026-12-09 10:00:00",
+        "도착 누락",
+        "창경궁.서울대학교병원 (01002) · 14번째 정류소 · 기록 중지",
+        "143",
+        "서울74사1234",
+    ]));
+    rec.save(at("2026-12-09 10:00:00")).unwrap();
+    let width = |sheet: &str| {
+        column_widths(rec.live_path(), sheet)
+            .unwrap()
+            .into_iter()
+            .find(|(c, _)| *c == 2)
+            .unwrap()
+            .1
+    };
+    assert!((width("누락 관찰") - 61.0).abs() < 1e-9);
 }
 
 #[test]
@@ -308,7 +381,7 @@ fn record_rollover_writes_one_day_file() {
     assert_eq!(done.analysis.unwrap(), 0);
     assert_eq!(
         names(&done.path),
-        [SOURCE_SHEET, "2026-12-08 전체데이터(시간순)", "143", "1113"]
+        ["143", "1113", "2026-12-08 전체데이터(시간순)", SOURCE_SHEET]
     );
     // 분석 탭은 기록으로 읽지 않는다
     assert_eq!(read_done(&done.path).unwrap().0.len(), 3);

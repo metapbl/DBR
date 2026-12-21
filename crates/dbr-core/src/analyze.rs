@@ -4,9 +4,11 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use chrono::NaiveDateTime;
+use chrono::{NaiveDate, NaiveDateTime};
 
-use crate::xlsx::{DATA_COLS, Record};
+use crate::day::business_day_of;
+use crate::judge::STOPPED_MARK;
+use crate::xlsx::{DATA_COLS, Record, RouteInfo};
 
 /// 노선 → (하루 운행 횟수, 교대 회차 0=없음). ini `[route_rules]`와 같은 값. 없는 노선은 불법 판정을 하지 않는다.
 pub type RouteRules = HashMap<String, (usize, usize)>;
@@ -43,6 +45,8 @@ pub struct RouteSheet {
     pub judge: bool,
     /// 바퀴 수 미달 차량번호
     pub short_cars: HashSet<String>,
+    /// 바퀴 탭 노선 정보 줄 값 ([`Form::Trips`], D103)
+    pub info: Option<RouteInfo>,
 }
 
 #[derive(Debug)]
@@ -50,6 +54,51 @@ pub struct Analysis {
     /// 노선 탭 순서대로
     pub sheets: Vec<RouteSheet>,
     pub illegal: usize,
+    /// 노선 탭 모양. [`analyze`]는 v2.4 그대로를 돌려준다
+    pub form: Form,
+    /// 기록의 첫·끝 영업일 (바퀴 탭 1행·시각 기준, D103·D104)
+    pub days: (NaiveDate, NaiveDate),
+}
+
+/// 노선 탭 모양
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    /// 대진여객운행분석기 v2.4 두 행 그대로 (D004, 시험 기준)
+    V24,
+    /// `_완료`: 바퀴당 한 행 (D103)
+    Trips,
+}
+
+/// 바퀴 하나의 운행·휴식 값 (D103)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Span {
+    Minutes(i64),
+    /// 시각 없는 누락 행이 끼어 셀 수 없음
+    Unknown,
+    /// 교대 회차 뒤 휴식
+    Shift,
+    /// 차의 마지막 바퀴 뒤
+    End,
+    /// 바퀴 수 미달 차의 마지막 바퀴 뒤
+    Short,
+}
+
+/// 바퀴 하나의 판정 (v2.4 기준, D093③)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Illegal,
+    Legal,
+    Unknown,
+}
+
+/// 바퀴 하나: 출발·도착 기록과 운행·휴식·판정 (판정 없는 노선·바퀴 수 미달·교대·운행 끝은 `None`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trip<'a> {
+    pub start: &'a Record,
+    pub end: &'a Record,
+    pub run: Span,
+    pub rest: Span,
+    pub verdict: Option<Verdict>,
 }
 
 #[derive(Debug)]
@@ -149,7 +198,8 @@ fn car_rows(
             .push((t, r));
     }
     let mut seen: HashMap<(&str, &str), Vec<(NaiveDateTime, &Record)>> = HashMap::new();
-    for o in observed {
+    // 기록 중지 때 위치는 도착이 아니라 채우지 않는다: `누락 관찰` 탭에만 (D102)
+    for o in observed.iter().filter(|o| !o.stop.ends_with(STOPPED_MARK)) {
         if let Ok(t) = parse(&o.time) {
             seen.entry((&o.route, &o.car)).or_default().push((t, o));
         }
@@ -270,13 +320,25 @@ pub fn analyze(
                 limit: limit(&name),
                 judge: trip(&name).is_some(),
                 short_cars,
+                info: None,
                 rows: g.iter().map(|(_, r)| r.clone()).collect(),
                 name,
             }
         })
         .collect();
     sheets.sort_by_cached_key(|s| route_sort_key(&s.name));
-    Ok(Analysis { sheets, illegal })
+    Ok(Analysis {
+        sheets,
+        illegal,
+        form: Form::V24,
+        days: days(&rows).ok_or(AnalyzeError::Empty)?,
+    })
+}
+
+/// 기록의 첫·끝 영업일 (시각 있는 행 기준)
+fn days(rows: &[(Option<NaiveDateTime>, Record)]) -> Option<(NaiveDate, NaiveDate)> {
+    let days = rows.iter().filter_map(|(t, _)| t.map(business_day_of));
+    Some((days.clone().min()?, days.max()?))
 }
 
 /// 노선 탭 순서: 앞자리 숫자 크기순(110A → 143 → 1020 …), 숫자가 없으면 뒤로.
@@ -291,7 +353,7 @@ fn route_sort_key(route: &str) -> (bool, u64, String) {
 }
 
 impl RouteSheet {
-    /// 1행(머리글)부터 모든 행의 A~H(판정 없으면 A~G) 칸.
+    /// v2.4 두 행 모양으로 1행(머리글)부터 모든 행의 A~H(판정 없으면 A~G) 칸 (원본 【5-A】, 시험 기준).
     #[must_use]
     pub fn cells(&self) -> Vec<Vec<Cell>> {
         let text = |s: &str| {
@@ -301,15 +363,19 @@ impl RouteSheet {
                 Cell::Text(s.to_owned())
             }
         };
-        let max_r = self.rows.len() + 1;
+        // 수식이 가리키는 열: 데이터시각·운행시작/종료·차량번호·시간·불법
+        let [at, kind, car, mins, ill] = ['A', 'B', 'E', 'G', 'H'];
+        // 첫 데이터 행 번호 (1부터)
+        let first = 2;
+        let max_r = self.rows.len() + first - 1;
         let mut header: Vec<Cell> = DATA_COLS
             .iter()
             .chain(&["운행/휴식", "시간(분)"])
-            .map(|h| text(h))
+            .map(|x| text(x))
             .collect();
         if self.judge {
             header.push(Cell::Formula(format!(
-                r#""불법 : " & COUNTIF(H2:H{max_r}, "불법")"#
+                r#""불법 : " & COUNTIF({ill}{first}:{ill}{max_r}, "불법")"#
             )));
         }
         let mut out = vec![header];
@@ -318,19 +384,19 @@ impl RouteSheet {
             is_missing(&self.rows[idx]) || self.rows.get(idx + 1).is_some_and(is_missing)
         };
         for (idx, r) in self.rows.iter().enumerate() {
-            let (i, next, prev) = (idx + 2, idx + 3, idx + 1);
+            let (i, next, prev) = (idx + first, idx + first + 1, idx + first - 1);
             let last_of_car = self.rows.get(idx + 1).is_none_or(|x| x.car != r.car);
             let minutes = if unknown(idx) {
                 r#""확인 불가""#.to_owned()
             } else {
-                format!("INT((A{next}-A{i})*1440)")
+                format!("INT(({at}{next}-{at}{i})*1440)")
             };
             let mut row: Vec<Cell> = [&r.time, &r.kind, &r.stop, &r.route, &r.car]
                 .map(|v| text(v))
                 .into();
             if self.short_cars.contains(&r.car) {
                 row.push(Cell::Formula(format!(
-                    r#"IF(G{i}="바퀴 수 미달", "", IF(B{i}="운행시작", "운행시간", IF(B{i}="운행종료", "휴식시간", "")))"#
+                    r#"IF({mins}{i}="바퀴 수 미달", "", IF({kind}{i}="운행시작", "운행시간", IF({kind}{i}="운행종료", "휴식시간", "")))"#
                 )));
                 row.push(if last_of_car {
                     text("바퀴 수 미달")
@@ -344,13 +410,15 @@ impl RouteSheet {
                 }
             } else {
                 row.push(Cell::Formula(format!(
-                    r#"IF(OR(G{i}="교대", G{i}="운행 끝"), "", IF(B{i}="운행시작", "운행시간", IF(B{i}="운행종료", "휴식시간", "")))"#
+                    r#"IF(OR({mins}{i}="교대", {mins}{i}="운행 끝"), "", IF({kind}{i}="운행시작", "운행시간", IF({kind}{i}="운행종료", "휴식시간", "")))"#
                 )));
                 row.push(if i < max_r {
-                    let gap = format!(r#"IF(E{next}<>E{i}, "운행 끝", {minutes})"#);
+                    let gap = format!(r#"IF({car}{next}<>{car}{i}, "운행 끝", {minutes})"#);
                     Cell::Formula(match self.limit {
                         Some(l) => {
-                            format!(r#"IF(COUNTIF($E$2:E{next}, E{next})={l}, "교대", {gap})"#)
+                            format!(
+                                r#"IF(COUNTIF(${car}${first}:{car}{next}, {car}{next})={l}, "교대", {gap})"#
+                            )
                         }
                         None => gap,
                     })
@@ -359,22 +427,77 @@ impl RouteSheet {
                 });
                 if self.judge {
                     let judged = format!(
-                        r#"IF(OR(AND(N(G{prev}) < 120, G{i} < 10), AND(N(G{prev}) >= 120, N(G{prev}) < 240, G{i} < 15), AND(N(G{prev}) >= 240, G{i} < 30)), "불법", "정상")"#
+                        r#"IF(OR(AND(N({mins}{prev}) < 120, {mins}{i} < 10), AND(N({mins}{prev}) >= 120, N({mins}{prev}) < 240, {mins}{i} < 15), AND(N({mins}{prev}) >= 240, {mins}{i} < 30)), "불법", "정상")"#
                     );
                     // 쉰 시간을 모르면 판정 불가, 앞 운행시간만 모르면 10분 미만일 때만 불법 확정 (D093③)
                     let judged = if unknown(idx) || (idx > 0 && unknown(idx - 1)) {
                         format!(
-                            r#"IF(G{i}="확인 불가", "판정 불가", IF(G{prev}="확인 불가", IF(G{i} < 10, "불법", "판정 불가"), {judged}))"#
+                            r#"IF({mins}{i}="확인 불가", "판정 불가", IF({mins}{prev}="확인 불가", IF({mins}{i} < 10, "불법", "판정 불가"), {judged}))"#
                         )
                     } else {
                         judged
                     };
                     row.push(Cell::Formula(format!(
-                        r#"IF(B{i}<>"운행종료", "", IF(OR(G{i}="", G{i}="교대", G{i}="운행 끝"), "", {judged}))"#
+                        r#"IF({kind}{i}<>"운행종료", "", IF(OR({mins}{i}="", {mins}{i}="교대", {mins}{i}="운행 끝"), "", {judged}))"#
                     )));
                 }
             }
             out.push(row);
+        }
+        out
+    }
+
+    /// 바퀴당 한 행 (D103): 차량 행을 출발·도착 쌍으로 묶어 운행·휴식·판정을 v2.4 규칙대로 센다.
+    /// 교대 회차 뒤는 [`Span::Shift`], 차의 마지막 바퀴 뒤는 [`Span::End`](바퀴 수 미달 차는 [`Span::Short`]).
+    #[must_use]
+    pub fn trips(&self) -> Vec<Trip<'_>> {
+        let time = |r: &Record| NaiveDateTime::parse_from_str(&r.time, "%Y-%m-%d %H:%M:%S").ok();
+        let gap = |a: &Record, b: &Record| match (time(a), time(b)) {
+            (Some(a), Some(b)) => Span::Minutes((b - a).num_seconds() / 60),
+            _ => Span::Unknown,
+        };
+        let mut out = Vec::new();
+        for car in self.rows.chunk_by(|a, b| a.car == b.car) {
+            let short = self.short_cars.contains(&car[0].car);
+            // 빠진 행을 넣었으므로 차량 행은 출발·도착이 번갈아 온다 (D093)
+            let pairs = car.as_chunks::<2>().0;
+            for (j, [start, end]) in pairs.iter().enumerate() {
+                let run = gap(start, end);
+                let rest = match pairs.get(j + 1) {
+                    None if short => Span::Short,
+                    None => Span::End,
+                    // 교대 회차 s: v2.4의 차량 내 행 번호 2s+1 앞
+                    Some(_) if !short && self.limit == Some(2 * j + 3) => Span::Shift,
+                    Some(next) => gap(end, &next[0]),
+                };
+                let verdict = match (self.judge && !short, run, rest) {
+                    (false, ..) | (_, _, Span::Shift | Span::End | Span::Short) => None,
+                    (_, _, Span::Unknown) => Some(Verdict::Unknown),
+                    // 앞 운행시간을 모르면 가장 낮은 기준(10분)으로만 불법 확정 (D093③)
+                    (_, Span::Minutes(m), Span::Minutes(r)) => Some(
+                        if (m < 120 && r < 10)
+                            || ((120..240).contains(&m) && r < 15)
+                            || (m >= 240 && r < 30)
+                        {
+                            Verdict::Illegal
+                        } else {
+                            Verdict::Legal
+                        },
+                    ),
+                    (_, _, Span::Minutes(r)) => Some(if r < 10 {
+                        Verdict::Illegal
+                    } else {
+                        Verdict::Unknown
+                    }),
+                };
+                out.push(Trip {
+                    start,
+                    end,
+                    run,
+                    rest,
+                    verdict,
+                });
+            }
         }
         out
     }

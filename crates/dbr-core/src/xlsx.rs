@@ -7,6 +7,7 @@ use std::io::Read;
 use std::path::Path;
 
 use calamine::{Data, Range, Reader, Xlsx, XlsxError, open_workbook};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime};
 use quick_xml::XmlVersion;
 use quick_xml::events::Event;
 use rust_xlsxwriter::{
@@ -16,7 +17,7 @@ use rust_xlsxwriter::{
 use zip::ZipArchive;
 use zip::result::ZipError;
 
-use crate::analyze::{Analysis, Cell, RouteSheet};
+use crate::analyze::{Analysis, Cell, Form, NO_END, NO_START, RouteSheet, Span, Trip};
 
 /// 분석에 쓰는 원본 열 (A~E). 첫 행이 이 머리글로 시작하는 시트만 데이터로 읽는다.
 pub const DATA_COLS: [&str; 5] = [
@@ -59,6 +60,20 @@ pub struct Source {
     pub program: String,
     /// 선택 노선 이름들 (표시 순서)
     pub routes: Vec<String>,
+}
+
+/// `_완료` 노선 탭 맨 위 노선 정보 (D101). 기록 중 판정이 받은 값.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RouteInfo {
+    /// 노선 종류 이름 (간선·지선 …). 바탕색도 이것으로
+    pub kind: String,
+    /// 노선 길이 km (응답 글자 그대로, 비면 모름)
+    pub length: String,
+    /// 정류소 수
+    pub stops: usize,
+    /// 기점·종점 "이름 (번호)"
+    pub first: String,
+    pub last: String,
 }
 
 #[derive(Debug)]
@@ -141,6 +156,21 @@ pub fn read_done(path: &Path) -> Result<(Vec<Record>, Widths), ReadError> {
     }
     let first = first.ok_or(ReadError::NoDataSheet)?;
     Ok((records, column_widths(path, &first)?))
+}
+
+/// 기록 파일의 `누락 관찰` 탭 (없으면 빈 목록, D093).
+///
+/// # Errors
+/// 파일을 열거나 읽지 못하면 `Xlsx`.
+pub fn read_observed(path: &Path) -> Result<Vec<Record>, ReadError> {
+    let mut wb: Xlsx<_> = open_workbook(path)?;
+    if !wb.sheet_names().iter().any(|n| n == OBSERVED_SHEET) {
+        return Ok(Vec::new());
+    }
+    let range = wb.worksheet_range(OBSERVED_SHEET)?;
+    Ok(range
+        .end()
+        .map_or_else(Vec::new, |(rows, _)| range_records(&range, rows)))
 }
 
 // shortcut: 숫자·날짜 칸은 Display 문자열로 읽는다(pandas와 표기가 다를 수 있음). 기록 프로그램은 모두 문자열로 쓴다.
@@ -360,6 +390,372 @@ fn sheet_styles(sheet: &RouteSheet) -> Vec<[Option<Style>; 8]> {
     grid
 }
 
+/// 노선 종류 바탕색: 프로그램 노선 목록·지도 색(`dbr` map.rs, D080·D082)과 같은 값. 마을은 지선 색 (D081)
+fn kind_fill(kind: &str) -> u32 {
+    match kind {
+        "광역" => 0xC0_53_49,
+        "간선" => 0x3A_7A_BB,
+        "지선" | "마을" => 0x40_91_50,
+        "순환" => 0xA9_83_1E,
+        "공항" => 0x93_63_C4,
+        "경기" | "인천" => 0x27_86_7E,
+        "폐지" => 0x79_79_79,
+        _ => 0x69_7B_8E,
+    }
+}
+
+/// 바퀴 탭 행: 0 날짜, 1~2 노선 정보, 3 빈 행, 4 머리글, 5부터 바퀴 (D103)
+const TRIP_TOP: u32 = 5;
+
+/// 노선 분석 탭을 바퀴당 한 행으로 쓴다 (D103, D104). 시각은 첫 영업일 0시부터 지난 시간(`[hh]:mm:ss`).
+fn write_trip_sheets(
+    wb: &mut Workbook,
+    analysis: &Analysis,
+) -> Result<(), rust_xlsxwriter::XlsxError> {
+    const WEEK: [&str; 7] = ["월", "화", "수", "목", "금", "토", "일"];
+    const NAMES: [&str; 8] = [
+        "차량번호",
+        "출발시각",
+        "첫 정류소",
+        "도착시각",
+        "마지막 정류소",
+        "운행(분)",
+        "휴식(분)",
+        "불법",
+    ];
+    let (first_day, last_day) = analysis.days;
+    let day = |d: NaiveDate| {
+        format!(
+            "{d} ({})",
+            WEEK[d.weekday().num_days_from_monday() as usize]
+        )
+    };
+    let title = if first_day == last_day {
+        day(first_day)
+    } else {
+        format!("{} ~ {}", day(first_day), day(last_day))
+    };
+    let center = Format::new()
+        .set_align(FormatAlign::Center)
+        .set_align(FormatAlign::VerticalCenter);
+    let header = center
+        .clone()
+        .set_bold()
+        .set_pattern(FormatPattern::Solid)
+        .set_background_color(HEADER_FILL)
+        .set_border(FormatBorder::Thin)
+        .set_border_top(FormatBorder::Medium)
+        .set_border_bottom(FormatBorder::Medium);
+    // 정류소 열 폭: 모든 노선 탭의 첫·마지막 정류소 중 가장 긴 것 (탭마다 같은 폭)
+    let stop_w = analysis
+        .sheets
+        .iter()
+        .map(|s| {
+            let info = s.info.clone().unwrap_or_default();
+            let trips = s.trips();
+            let stops = trips
+                .iter()
+                .flat_map(|t| [t.start.stop.as_str(), t.end.stop.as_str()]);
+            stop_width(stops.chain([info.first.as_str(), info.last.as_str()]))
+        })
+        .fold(0.0, f64::max);
+    for sheet in &analysis.sheets {
+        let ws = wb.add_worksheet();
+        ws.set_name(&sheet.name)?;
+        let trips = sheet.trips();
+        let last = TRIP_TOP + u32::try_from(trips.len()).unwrap_or(u32::MAX - TRIP_TOP) - 1;
+        let width = if sheet.judge { 7 } else { 6 };
+        let big = center
+            .clone()
+            .set_bold()
+            .set_font_size(14)
+            .set_pattern(FormatPattern::Solid)
+            .set_background_color(HEADER_FILL)
+            .set_border(FormatBorder::Medium);
+        ws.merge_range(0, 0, 0, width, &title, &big)?;
+        ws.set_row_height(0, 24)?;
+        // 엑셀 행 번호(1부터): 첫 바퀴·마지막 바퀴
+        write_trip_banner(ws, sheet, TRIP_TOP + 1, last + 1)?;
+        for (c, h) in (0u16..=width).zip(NAMES) {
+            let mut f = header.clone();
+            if c == 0 {
+                f = f.set_border_left(FormatBorder::Medium);
+            }
+            if c == width {
+                f = f.set_border_right(FormatBorder::Medium);
+            }
+            ws.write_string_with_format(TRIP_TOP - 1, c, h, &f)?;
+        }
+        write_trip_rows(ws, &trips, first_day.and_time(NaiveTime::MIN), width)?;
+        if sheet.judge {
+            let illegal = Format::new()
+                .set_pattern(FormatPattern::Solid)
+                .set_background_color(ILLEGAL)
+                .set_font_color(0xFF_FF_FF)
+                .set_bold();
+            ws.add_conditional_format(
+                TRIP_TOP,
+                5,
+                last,
+                7,
+                &ConditionalFormatFormula::new()
+                    .set_rule(Formula::new(format!(r#"$H{}="불법""#, TRIP_TOP + 1)))
+                    .set_stop_if_true(true)
+                    .set_format(illegal),
+            )?;
+        }
+        // 누락 근처 수식에 초록 삼각형이 뜨지 않게
+        ws.ignore_error_range(TRIP_TOP, 5, last, width, IgnoreError::FormulaDiffers)?;
+        // 출발·도착시각 14: `도착 API 누락`이 잘리지 않는 폭. 휴식 열 11: 위 `평균운행시간` 제목, 불법 열이 없으면 13: `바퀴 수 미달`
+        let rest_w = if sheet.judge { 11.0 } else { 13.0 };
+        let widths = [16.0, 14.0, stop_w, 14.0, stop_w, 9.0, rest_w, 10.0];
+        for (c, w) in (0u16..).zip(widths) {
+            set_width(ws, c, w)?;
+        }
+        ws.set_freeze_panes(TRIP_TOP, 0)?;
+    }
+    Ok(())
+}
+
+/// 바퀴 행들: 출발·도착 시각(`base`부터 지난 날 수)·정류소, 운행·휴식·판정, 차량번호 병합. `width`: 마지막 열.
+fn write_trip_rows(
+    ws: &mut rust_xlsxwriter::Worksheet,
+    trips: &[Trip<'_>],
+    base: NaiveDateTime,
+    width: u16,
+) -> Result<(), rust_xlsxwriter::XlsxError> {
+    let center = Format::new()
+        .set_align(FormatAlign::Center)
+        .set_align(FormatAlign::VerticalCenter);
+    let time_fmt = center.clone().set_num_format("[hh]:mm:ss");
+    let left = Format::new().set_align(FormatAlign::VerticalCenter);
+    let mut row = TRIP_TOP;
+    for (k, car) in trips
+        .chunk_by(|a, b| a.start.car == b.start.car)
+        .enumerate()
+    {
+        let top = row;
+        let bottom = top + u32::try_from(car.len()).unwrap_or(1) - 1;
+        // 교대 뒤(오후) 바퀴인지
+        let mut pm = false;
+        for t in car {
+            // 선 기준: 칸은 가는 선, 표 바깥과 차 묶음 경계는 굵은 선 (D106)
+            let edge = |f: &Format, c: u16| {
+                let mut f = f.clone().set_border(FormatBorder::Thin);
+                if pm {
+                    f = f
+                        .set_pattern(FormatPattern::Solid)
+                        .set_background_color(PM_FILL);
+                }
+                if row == top {
+                    f = f.set_border_top(FormatBorder::Medium);
+                }
+                if row == bottom {
+                    f = f.set_border_bottom(FormatBorder::Medium);
+                }
+                if c == 1 {
+                    f = f.set_border_left(FormatBorder::Medium);
+                }
+                if c == width {
+                    f = f.set_border_right(FormatBorder::Medium);
+                }
+                f
+            };
+            for (c, rec, missing) in [(1, t.start, NO_START), (3, t.end, NO_END)] {
+                match NaiveDateTime::parse_from_str(&rec.time, "%Y-%m-%d %H:%M:%S") {
+                    #[expect(clippy::cast_precision_loss, reason = "몇 날의 초, f64에 정확히 든다")]
+                    Ok(at) => ws.write_number_with_format(
+                        row,
+                        c,
+                        (at - base).num_seconds() as f64 / 86_400.0,
+                        &edge(&time_fmt, c),
+                    )?,
+                    Err(_) => ws.write_string_with_format(row, c, missing, &edge(&center, c))?,
+                };
+                ws.write_string_with_format(row, c + 1, &rec.stop, &edge(&left, c + 1))?;
+            }
+            // 교대·운행 끝·바퀴 수 미달은 판정이 없으니 휴식·불법 칸을 합쳐 적는다 (D106)
+            let joined = width == 7 && matches!(t.rest, Span::Shift | Span::End | Span::Short);
+            for (c, cell) in (5u16..=width).zip(trip_cells(t, row + 1)) {
+                if joined && c >= 6 {
+                    if let Cell::Text(x) = cell {
+                        ws.merge_range(row, 6, row, 7, &x, &edge(&center, 7))?;
+                    }
+                    continue;
+                }
+                match cell {
+                    Cell::Formula(x) => {
+                        ws.write_formula_with_format(row, c, Formula::new(x), &edge(&center, c))?
+                    }
+                    // 글자(교대·운행 끝·확인 불가·판정 불가)는 가운데
+                    Cell::Text(x) => ws.write_string_with_format(row, c, &x, &edge(&center, c))?,
+                    Cell::Empty => ws.write_blank(row, c, &edge(&center, c))?,
+                };
+            }
+            row += 1;
+            pm |= t.rest == Span::Shift;
+        }
+        // 차량번호: 그 차 바퀴 행 병합, 아래 줄에 바퀴 수
+        let car_fmt = center
+            .clone()
+            .set_text_wrap()
+            .set_pattern(FormatPattern::Solid)
+            .set_background_color(CAR_FILLS[k % 2])
+            .set_border(FormatBorder::Medium);
+        let name = &car[0].start.car;
+        if bottom > top {
+            ws.merge_range(top, 0, bottom, 0, name, &car_fmt)?;
+        }
+        let bold = Format::new().set_bold();
+        let small = Format::new().set_font_size(9);
+        let count = format!("{}바퀴", car.len());
+        ws.write_rich_string_with_format(
+            top,
+            0,
+            &[(&bold, name.as_str()), (&small, "\n"), (&small, &count)],
+            &car_fmt,
+        )?;
+    }
+    Ok(())
+}
+
+/// 바퀴 하나의 운행·휴식·판정 칸 (엑셀 행 `r`). 수식은 같은 행·다음 행 시각을 읽어 고친 시각을 따라간다.
+fn trip_cells(t: &Trip<'_>, r: u32) -> [Cell; 3] {
+    // 초로 반올림한 뒤 분으로 내림: 날짜 숫자 소수 오차로 1분 모자라지 않게 (D103)
+    let span = |s: Span, from: String, to: String| match s {
+        Span::Minutes(_) => Cell::Formula(format!("INT(ROUND(({to}-{from})*86400,0)/60)")),
+        Span::Unknown => Cell::Text("확인 불가".into()),
+        Span::Shift => Cell::Text("교대".into()),
+        Span::End => Cell::Text("운행 끝".into()),
+        Span::Short => Cell::Text("바퀴 수 미달".into()),
+    };
+    let verdict = match (t.verdict, t.run) {
+        (None, _) => Cell::Empty,
+        (Some(_), _) if t.rest == Span::Unknown => Cell::Text("판정 불가".into()),
+        (Some(_), Span::Minutes(_)) => Cell::Formula(format!(
+            r#"IF(OR(AND(F{r}<120, G{r}<10), AND(F{r}>=120, F{r}<240, G{r}<15), AND(F{r}>=240, G{r}<30)), "불법", "정상")"#
+        )),
+        // 앞 운행시간을 모르면 10분 미만만 불법 확정 (D093③)
+        (Some(_), _) => Cell::Formula(format!(r#"IF(G{r}<10, "불법", "판정 불가")"#)),
+    };
+    [
+        span(t.run, format!("B{r}"), format!("D{r}")),
+        span(t.rest, format!("D{r}"), format!("B{}", r + 1)),
+        verdict,
+    ]
+}
+
+/// 정류소 열 폭: 가장 긴 값(한글 2칸) + 4, 최소 16
+fn stop_width<'a>(texts: impl Iterator<Item = &'a str>) -> f64 {
+    let w = texts.map(text_width).max().unwrap_or(0) + 4;
+    #[expect(clippy::cast_precision_loss, reason = "열 폭은 255 이하")]
+    let w = w.max(16) as f64;
+    w
+}
+
+/// 불법 빨강 (v2.4 조건부 서식과 같은 색)
+const ILLEGAL: u32 = 0xC0_00_00;
+/// 바퀴 탭 차량번호 칸: 홀수째·짝수째 차 (D106)
+const CAR_FILLS: [u32; 2] = [WORK_FILL, 0xBD_D7_EE];
+/// 바퀴 탭 교대 뒤(오후) 바퀴 행 (D106)
+const PM_FILL: u32 = FIRST_FILL;
+
+/// 바퀴 탭 2~3행 노선 정보 (D103): 위 이름표·아래 값, 열마다 굵은 테두리. A2:A3 노선 이름·B2:B3 종류(노선 색 바탕),
+/// C 기점·D 노선 길이·E 종점·F 정류소 수·G 평균운행시간·H 불법 횟수(0 녹색·1회 이상 빨강). 정보가 없으면(그날 체크를 푼 노선) 값 칸은 빈 칸.
+/// `r1`·`rn`: 첫·마지막 바퀴의 엑셀 행 번호.
+fn write_trip_banner(
+    ws: &mut rust_xlsxwriter::Worksheet,
+    sheet: &RouteSheet,
+    r1: u32,
+    rn: u32,
+) -> Result<(), rust_xlsxwriter::XlsxError> {
+    let info = sheet.info.clone().unwrap_or_default();
+    let medium = FormatBorder::Medium;
+    let big = |size: u8| {
+        Format::new()
+            .set_bold()
+            .set_font_size(size)
+            .set_font_color(0xFF_FF_FF)
+            .set_pattern(FormatPattern::Solid)
+            .set_background_color(kind_fill(&info.kind))
+            .set_align(FormatAlign::Center)
+            .set_align(FormatAlign::VerticalCenter)
+            .set_shrink()
+            .set_border(medium)
+    };
+    let label = Format::new()
+        .set_font_size(9)
+        .set_font_color(0x59_59_59)
+        .set_pattern(FormatPattern::Solid)
+        .set_background_color(WORK_FILL)
+        .set_align(FormatAlign::Center)
+        .set_align(FormatAlign::VerticalCenter)
+        .set_border_top(medium)
+        .set_border_bottom(FormatBorder::Thin)
+        .set_border_left(medium)
+        .set_border_right(medium);
+    let value = Format::new()
+        .set_bold()
+        .set_align(FormatAlign::Center)
+        .set_align(FormatAlign::VerticalCenter)
+        .set_shrink()
+        .set_border_bottom(medium)
+        .set_border_left(medium)
+        .set_border_right(medium);
+    ws.set_row_height(1, 18)?;
+    ws.set_row_height(2, 21)?;
+    ws.merge_range(1, 0, 2, 0, &sheet.name, &big(20))?;
+    ws.merge_range(1, 1, 2, 1, &info.kind, &big(14))?;
+    let length = if info.length.is_empty() {
+        String::new()
+    } else {
+        format!("{} km", info.length)
+    };
+    let stops = if info.stops == 0 {
+        String::new()
+    } else {
+        format!("{}개", info.stops)
+    };
+    for (c, name, v) in [
+        (2, "기점", &info.first),
+        (3, "노선 길이", &length),
+        (4, "종점", &info.last),
+        (5, "정류소", &stops),
+    ] {
+        ws.write_string_with_format(1, c, name, &label)?;
+        ws.write_string_with_format(2, c, v, &value)?;
+    }
+    ws.write_string_with_format(1, 6, "평균운행시간", &label)?;
+    ws.write_formula_with_format(
+        2,
+        6,
+        Formula::new(format!(r#"IFERROR(ROUND(AVERAGE(F{r1}:F{rn}), 0), "")"#)),
+        &value.clone().set_num_format(r#"0"분""#),
+    )?;
+    if sheet.judge {
+        ws.write_string_with_format(1, 7, "불법", &label)?;
+        ws.write_formula_with_format(
+            2,
+            7,
+            Formula::new(format!(r#"COUNTIF(H{r1}:H{rn}, "불법")"#)),
+            &value
+                .clone()
+                .set_num_format(r#"0"회""#)
+                .set_font_color(0x1E_7B_34),
+        )?;
+        ws.add_conditional_format(
+            2,
+            7,
+            2,
+            7,
+            &ConditionalFormatFormula::new()
+                .set_rule("$H$3>0")
+                .set_format(Format::new().set_font_color(ILLEGAL)),
+        )?;
+    }
+    Ok(())
+}
+
 /// 분석 결과를 노선별 탭으로 쓴다 (원본 【5-A】 v2.4). `widths`는 첫 데이터 시트의 열 폭.
 fn write_route_sheets(
     wb: &mut Workbook,
@@ -441,8 +837,8 @@ fn write_route_sheets(
 }
 
 /// 실시간·완료 기록 파일을 쓴다 (원본 【6-39】 `_core_excel_save`의 쓰기, 【6-41】 `_axs`).
-/// `sheets`: (시트 이름, 기록들) 순서대로. 기록이 없는 시트는 머리글만 쓰고 꾸미지 않는다(원본 빈 표).
-/// `observed`가 있으면 그 뒤에 [`OBSERVED_SHEET`] (D093), `analysis`가 있으면 맨 뒤에 노선별 분석 탭 (`_완료`, D092).
+/// 탭 순서: 노선별 분석 탭(`analysis`, `_완료`, D092) → `sheets`(시트 이름, 기록들) → 관찰이 있으면 [`OBSERVED_SHEET`] (D093).
+/// 출처는 분석 탭이 있으면 맨 뒤(D101), 없으면(실시간 파일) 원본처럼 맨 앞. 기록이 없는 시트는 머리글만 쓰고 꾸미지 않는다(원본 빈 표).
 ///
 /// # Errors
 /// 시트 이름·쓰기 오류.
@@ -454,10 +850,20 @@ pub fn write_live(
     path: &Path,
 ) -> Result<(), rust_xlsxwriter::XlsxError> {
     let mut wb = Workbook::new();
-    // 첫 데이터 시트의 열 폭: 분석 탭이 이어받는다 (원본 v2.4는 원본 파일의 열 폭을 복사)
-    let mut first_widths: Vec<(u16, f64)> = Vec::new();
-    if let Some(src) = source {
+    // 실시간 파일은 원본처럼 출처가 맨 앞
+    if let (Some(src), None) = (source, analysis) {
         write_source_sheet(&mut wb, src)?;
+    }
+    if let Some(analysis) = analysis {
+        // 첫 데이터 시트의 열 폭을 이어받는다 (원본 v2.4는 원본 파일의 열 폭을 복사)
+        let first = sheets
+            .iter()
+            .find(|(_, rows)| !rows.is_empty())
+            .map_or_else(Vec::new, |(_, rows)| data_widths(rows));
+        match analysis.form {
+            Form::V24 => write_route_sheets(&mut wb, analysis, &first)?,
+            Form::Trips => write_trip_sheets(&mut wb, analysis)?,
+        }
     }
     let header = Format::new()
         .set_bold()
@@ -486,7 +892,21 @@ pub fn write_live(
         if rows.is_empty() {
             continue;
         }
-        for (c, h) in (0u16..).zip(DATA_COLS) {
+        for (c, w) in data_widths(rows) {
+            set_width(ws, c, w)?;
+        }
+    }
+    if let (Some(src), Some(_)) = (source, analysis) {
+        write_source_sheet(&mut wb, src)?;
+    }
+    wb.save(path)
+}
+
+/// 기록 시트 A~E열 폭 (원본 _axs의 cw: 열별 덧셈, 운행시작/종료는 분석 파일과 같은 18 고정).
+fn data_widths(rows: &[&Record]) -> Widths {
+    (0u16..)
+        .zip(DATA_COLS)
+        .map(|(c, h)| {
             let i = usize::from(c);
             let longest = rows
                 .iter()
@@ -494,29 +914,27 @@ pub fn write_live(
                 .chain([h.chars().count()])
                 .max()
                 .unwrap_or(0);
-            // 열별 덧셈 (원본 _axs의 cw): 운행시작/종료는 분석 파일과 같은 18 고정
             let width = match c {
                 0 => longest + 1,
                 1 => 18,
-                2 => longest + 15,
+                // 한글이 많으면 원본 덧셈보다 넓게 (순번·`기록 중지`가 붙은 칸, D101)
+                2 => (longest + 15)
+                    .max(rows.iter().map(|r| text_width(&r.stop)).max().unwrap_or(0) + 4),
                 3 => longest + 8,
                 _ => longest + 5,
             };
             #[expect(clippy::cast_precision_loss, reason = "열 폭은 255 이하")]
-            let width = width as f64;
-            set_width(ws, c, width)?;
-            if first_widths.len() < DATA_COLS.len() && name != OBSERVED_SHEET {
-                first_widths.push((c, width));
-            }
-        }
-    }
-    if let Some(analysis) = analysis {
-        write_route_sheets(&mut wb, analysis, &first_widths)?;
-    }
-    wb.save(path)
+            (c, width as f64)
+        })
+        .collect()
 }
 
-/// 출처 시트를 지금 위치(맨 앞에 쓰려면 먼저)에 쓴다. URL이 든 칸에는 링크를 건다.
+/// 엑셀 열 폭 단위로 잰 글자 폭: 한글·한자 등 넓은 글자는 2, 나머지는 1.
+fn text_width(s: &str) -> usize {
+    s.chars().map(|c| if c >= '\u{1100}' { 2 } else { 1 }).sum()
+}
+
+/// 출처 시트를 지금 위치(맨 뒤, D101)에 쓴다. URL이 든 칸에는 링크를 건다.
 fn write_source_sheet(wb: &mut Workbook, src: &Source) -> Result<(), rust_xlsxwriter::XlsxError> {
     let target = format!(
         "대진여객 선택 노선 {}개 ({})",

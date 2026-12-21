@@ -5,8 +5,8 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
 use calamine::{BorderStyle, Data, FillPattern, Reader, Style, Xlsx, open_workbook};
-use dbr_core::analyze::{Cell, RouteRules, analyze};
-use dbr_core::xlsx::{column_widths, read_done, sheet_xml, write_live, zip_text};
+use dbr_core::analyze::{Cell, Form, RouteRules, Span, Verdict, analyze};
+use dbr_core::xlsx::{RouteInfo, column_widths, read_done, sheet_xml, write_live, zip_text};
 use quick_xml::XmlVersion;
 use quick_xml::events::Event;
 
@@ -277,8 +277,9 @@ fn analyze_format_matches_v24_golden() {
         let want = fixture(&format!("대진여객운행기록_{day}_분석완료.xlsx"));
 
         let (got_cells, want_cells) = (golden(&out), golden(&want));
+        // 분석 탭이 앞, 원자료 탭이 뒤 (D101)
         assert_eq!(got_cells.len(), want_cells.len() + 1, "{day} 시트 수");
-        for ((name, g), (want_name, w)) in got_cells[1..].iter().zip(&want_cells) {
+        for ((name, g), (want_name, w)) in got_cells.iter().zip(&want_cells) {
             assert_eq!(name, want_name, "{day} 시트 순서");
             assert_eq!(g, w, "{day} {name} 칸 값·수식");
 
@@ -314,6 +315,190 @@ fn analyze_format_matches_v24_golden() {
             );
         }
     }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// 바퀴 판정에서 센 불법 수
+fn trip_illegal(a: &dbr_core::analyze::Analysis) -> usize {
+    a.sheets
+        .iter()
+        .flat_map(dbr_core::analyze::RouteSheet::trips)
+        .filter(|t| t.verdict == Some(Verdict::Illegal))
+        .count()
+}
+
+#[test]
+fn trips_agree_with_v24_on_golden_days() {
+    // 바퀴당 한 행(D103)의 판정이 v2.4 두 행 판정과 같은 불법 수를 낸다 (v2.4 결과 1·30·2회)
+    for (day, illegal) in [("20261202", 1), ("20261205", 30), ("20261206", 2)] {
+        let (records, _) =
+            read_done(&fixture(&format!("대진여객운행기록_{day}_완료.xlsx"))).unwrap();
+        let got = analyze(records, &[], &default_rules()).unwrap();
+        assert_eq!(got.illegal, illegal, "{day}");
+        assert_eq!(trip_illegal(&got), illegal, "{day}");
+        for sheet in &got.sheets {
+            let trips = sheet.trips();
+            assert_eq!(trips.len() * 2, sheet.rows.len(), "{day} {}", sheet.name);
+            assert!(
+                trips
+                    .iter()
+                    .all(|t| t.start.kind == "운행시작" && t.end.kind == "운행종료")
+            );
+        }
+    }
+}
+
+#[test]
+fn trips_have_shift_end_and_short_values() {
+    let at = |car: &str, time: &str, kind: &str| dbr_core::xlsx::Record {
+        car: car.into(),
+        ..rec(&t(time), kind, "A (01001)")
+    };
+    let records = vec![
+        at("C1", "08:00", "운행시작"),
+        at("C1", "09:00", "운행종료"),
+        at("C1", "09:05", "운행시작"),
+        at("C1", "11:30", "운행종료"),
+        at("C1", "12:00", "운행시작"),
+        at("C1", "16:10", "운행종료"),
+        at("C2", "08:30", "운행시작"),
+        at("C2", "09:30", "운행종료"),
+    ];
+    let rules: RouteRules = [("R".to_owned(), (3, 2))].into();
+    let got = analyze(records, &[], &rules).unwrap();
+    let values: Vec<_> = got.sheets[0]
+        .trips()
+        .iter()
+        .map(|t| (t.start.car.clone(), t.run, t.rest, t.verdict))
+        .collect();
+    assert_eq!(
+        values,
+        [
+            // 1시간 운행 뒤 5분 휴식: 불법
+            (
+                "C1".into(),
+                Span::Minutes(60),
+                Span::Minutes(5),
+                Some(Verdict::Illegal)
+            ),
+            // 2바퀴째가 교대 회차
+            ("C1".into(), Span::Minutes(145), Span::Shift, None),
+            ("C1".into(), Span::Minutes(250), Span::End, None),
+            // 1바퀴뿐인 차: 바퀴 수 미달, 판정 없음
+            ("C2".into(), Span::Minutes(60), Span::Short, None),
+        ]
+    );
+    assert_eq!(got.illegal, 1);
+}
+
+#[test]
+fn trip_tab_has_date_route_info_and_one_row_per_trip() {
+    let dir = temp_dir("analyze-trips");
+    let (records, _) = read_done(&fixture("대진여객운행기록_20261202_완료.xlsx")).unwrap();
+    let mut analysis = analyze(records.clone(), &[], &default_rules()).unwrap();
+    analysis.form = Form::Trips;
+    let i = analysis
+        .sheets
+        .iter()
+        .position(|s| s.name == "143")
+        .unwrap();
+    analysis.sheets[i].info = Some(RouteInfo {
+        kind: "간선".into(),
+        length: "62.2".into(),
+        stops: 113,
+        first: "정릉산장아파트 (08161)".into(),
+        last: "대진여객차고지 (08344)".into(),
+    });
+    let first = analysis.sheets[i].trips()[0].clone();
+    let out = dir.join("done.xlsx");
+    let data = vec![(
+        "2026-12-02 전체데이터(시간순)".to_owned(),
+        records.iter().collect(),
+    )];
+    write_live(&data, &[], Some(&analysis), None, &out).unwrap();
+    let sheets = golden(&out);
+    let (_, grid) = sheets.iter().find(|(n, _)| n == "143").unwrap();
+    let txt = |s: &str| Cell::Text(s.into());
+    assert_eq!(grid[0][0], txt("2026-12-02 (수)"));
+    assert_eq!(
+        grid[1][..6],
+        [
+            txt("143"),
+            txt("간선"),
+            txt("기점"),
+            txt("노선 길이"),
+            txt("종점"),
+            txt("정류소")
+        ]
+    );
+    assert_eq!(
+        grid[2][2..6],
+        [
+            txt("정릉산장아파트 (08161)"),
+            txt("62.2 km"),
+            txt("대진여객차고지 (08344)"),
+            txt("113개")
+        ]
+    );
+    assert_eq!(
+        grid[2][6],
+        Cell::Formula(format!(
+            "IFERROR(ROUND(AVERAGE(F6:F{}), 0), \"\")",
+            5 + analysis.sheets[i].trips().len()
+        ))
+    );
+    assert!(grid[3].iter().all(|c| *c == Cell::Empty), "4행은 빈 행");
+    assert_eq!(
+        grid[4],
+        [
+            "차량번호",
+            "출발시각",
+            "첫 정류소",
+            "도착시각",
+            "마지막 정류소",
+            "운행(분)",
+            "휴식(분)",
+            "불법"
+        ]
+        .map(txt)
+    );
+    // 6행 = 첫 바퀴: 정류소 글자, 운행 수식은 같은 행 도착−출발
+    assert_eq!(grid[5][2], txt(&first.start.stop));
+    assert_eq!(grid[5][4], txt(&first.end.stop));
+    assert_eq!(
+        grid[5][5],
+        Cell::Formula("INT(ROUND((D6-B6)*86400,0)/60)".into())
+    );
+    assert_eq!(grid.len(), 5 + analysis.sheets[i].trips().len());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn trip_times_count_hours_from_business_day_midnight() {
+    // 자정 넘은 도착은 24시 넘김 (D104): 23:25:51 출발 → 다음 날 00:09:44 도착
+    let records = vec![
+        rec("2026-12-17 23:25:51", "운행시작", "A (01001)"),
+        rec("2026-12-18 00:09:44", "운행종료", "F (01006)"),
+    ];
+    let mut analysis = analyze(records.clone(), &[], &rules(1)).unwrap();
+    analysis.form = Form::Trips;
+    let dir = temp_dir("analyze-midnight");
+    let out = dir.join("done.xlsx");
+    let data = vec![(
+        "2026-12-17 전체데이터(시간순)".to_owned(),
+        records.iter().collect(),
+    )];
+    write_live(&data, &[], Some(&analysis), None, &out).unwrap();
+    let mut wb: Xlsx<_> = open_workbook(&out).unwrap();
+    let range = wb.worksheet_range("R").unwrap();
+    let secs = |c| match range.get_value((5, c)) {
+        // `[h]:mm:ss` 칸은 시간 길이로 읽힌다
+        Some(Data::DateTime(d)) => (d.as_f64() * 86_400.0).round(),
+        other => panic!("{other:?}"),
+    };
+    assert!((secs(1) - f64::from(23 * 3600 + 25 * 60 + 51)).abs() < 0.5);
+    assert!((secs(3) - f64::from(24 * 3600 + 9 * 60 + 44)).abs() < 0.5);
+    assert_eq!(analysis.sheets[0].trips()[0].run, Span::Minutes(43));
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -412,12 +597,15 @@ fn missing_arrival_filled_from_observation_is_judged() {
         rec(&t("12:00"), "운행종료", "F (01006)"),
     ];
     let observed = [
-        rec(&t("07:00"), "도착 누락", "E (01005) · 5번째"),
-        rec(&t("09:30"), "도착 누락", "B (01002) · 2번째"),
-        rec(&t("09:55"), "도착 누락", "C (01003) · 3번째"),
+        rec(&t("07:00"), "도착 누락", "E (01005) · 5번째 정류소"),
+        rec(&t("09:30"), "도착 누락", "B (01002) · 2번째 정류소"),
+        rec(&t("09:55"), "도착 누락", "C (01003) · 3번째 정류소"),
     ];
     let (rows, gh, illegal) = view(records, &observed, 2);
-    assert_eq!(rows[1], row3(&t("09:55"), "운행종료", "C (01003) · 3번째"));
+    assert_eq!(
+        rows[1],
+        row3(&t("09:55"), "운행종료", "C (01003) · 3번째 정류소")
+    );
     assert_eq!(
         gh[1][0],
         Cell::Formula(r#"IF(E4<>E3, "운행 끝", INT((A4-A3)*1440))"#.into())
@@ -427,6 +615,28 @@ fn missing_arrival_filled_from_observation_is_judged() {
     };
     assert!(!h.contains("판정 불가"), "정식 판정: {h}");
     assert_eq!(illegal, 1);
+}
+
+#[test]
+fn stopped_observation_does_not_fill_arrival() {
+    // 기록 중지 때 위치는 도착이 아니다: 분석 탭은 시각 없는 누락 행·판정 불가 (D095 바꿈)
+    let records = vec![
+        rec(&t("08:00"), "운행시작", "A (01001)"),
+        rec(&t("10:00"), "운행시작", "A (01001)"),
+        rec(&t("12:00"), "운행종료", "F (01006)"),
+    ];
+    let observed = [rec(
+        &t("09:55"),
+        "도착 누락",
+        "C (01003) · 3번째 정류소 · 기록 중지",
+    )];
+    let (rows, gh, illegal) = view(records, &observed, 2);
+    assert_eq!(rows[1], row3("도착 API 누락", "운행종료", ""));
+    let Cell::Formula(h) = &gh[1][1] else {
+        panic!()
+    };
+    assert!(h.contains(r#"IF(G3="확인 불가", "판정 불가""#), "{h}");
+    assert_eq!(illegal, 0);
 }
 
 #[test]

@@ -3,7 +3,7 @@
 //! 자동 저장 한 번 = [`Recorder::rollover`] 뒤 [`Recorder::save`]. 기록 중지·창 닫기 때의 마지막 저장은 `save`만 (원본 【6-37】).
 //! 완료 전환은 지난 영업일 기록을 분석해 원자료·도착 누락·노선 분석 탭을 `_완료` 한 파일에 쓴다 (D092, 원본은 `_분석완료`를 따로).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 
 use chrono::{NaiveDate, NaiveDateTime};
 
-use crate::analyze::{Analysis, AnalyzeError, RouteRules, analyze};
-use crate::day::{business_day, business_day_of, done_path, live_name};
-use crate::xlsx::{Record, Source, write_live};
+use crate::analyze::{Analysis, AnalyzeError, Form, RouteRules, analyze};
+use crate::day::{business_day, business_day_of, done_path, live_name, v2_path};
+use crate::xlsx::{ReadError, Record, RouteInfo, Source, read_done, read_observed, write_live};
 
 #[derive(Debug)]
 pub enum SaveError {
@@ -49,6 +49,66 @@ pub struct Done {
     pub analysis: Result<usize, AnalyzeError>,
 }
 
+/// 기록 파일 다시 분석이 실패한 까닭 (D105)
+#[derive(Debug)]
+pub enum ReanalyzeError {
+    Read(ReadError),
+    Analyze(AnalyzeError),
+    Save(SaveError),
+}
+
+impl fmt::Display for ReanalyzeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read(e) => write!(f, "기록 파일을 읽지 못했습니다: {e}"),
+            Self::Analyze(e) => write!(f, "{e}"),
+            Self::Save(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for ReanalyzeError {}
+
+/// 기록 파일(`_완료`·실시간)을 지금 모양(바퀴당 한 행, D103·D104)으로 다시 분석해 같은 폴더에 새 `_완료_v2`를 쓴다 (D105).
+/// 원래 파일은 읽기만 한다. `info`: 노선 정보 줄 값, `source`: 출처 시트.
+///
+/// # Errors
+/// 읽기·분석·쓰기 실패. 실패하면 새 파일을 남기지 않는다.
+pub fn reanalyze<S: std::hash::BuildHasher>(
+    src: &Path,
+    rules: &RouteRules,
+    info: &HashMap<String, RouteInfo, S>,
+    source: Option<Source>,
+) -> Result<Done, ReanalyzeError> {
+    let (records, _) = read_done(src).map_err(ReanalyzeError::Read)?;
+    let observed = read_observed(src).map_err(ReanalyzeError::Read)?;
+    let mut analysis =
+        analyze(records.clone(), &observed, rules).map_err(ReanalyzeError::Analyze)?;
+    analysis.form = Form::Trips;
+    for s in &mut analysis.sheets {
+        s.info = info.get(&s.name).cloned();
+    }
+    let dir = src.parent().unwrap_or(Path::new("."));
+    let path = v2_path(dir, analysis.days.1);
+    let now = analysis.days.1.and_time(chrono::NaiveTime::MIN);
+    let rec = Recorder::new(dir, now, source);
+    let refs: Vec<&Record> = records.iter().collect();
+    let obs: Vec<&Record> = observed.iter().collect();
+    rec.write(
+        &refs,
+        &obs,
+        Some(&analysis),
+        " 전체데이터(시간순)",
+        now,
+        &path,
+    )
+    .map_err(ReanalyzeError::Save)?;
+    Ok(Done {
+        path,
+        analysis: Ok(analysis.illegal),
+    })
+}
+
 /// 기록과 실시간 파일. 기록은 저장에 실패해도 메모리에 남아 다음 저장 때 함께 쓴다 (D047).
 #[derive(Debug)]
 pub struct Recorder {
@@ -62,6 +122,8 @@ pub struct Recorder {
     saved: usize,
     /// 출처 시트 (옵션을 끄면 `None`, 다음 저장부터 반영)
     pub source: Option<Source>,
+    /// 노선 탭 이름(노선 이름 앞 31자) → `_완료` 노선 탭 맨 위 노선 정보 (D101)
+    pub info: HashMap<String, RouteInfo>,
 }
 
 impl Recorder {
@@ -76,6 +138,7 @@ impl Recorder {
             completed: HashSet::new(),
             saved: 0,
             source,
+            info: HashMap::new(),
         }
     }
 
@@ -135,7 +198,15 @@ impl Recorder {
             records.iter().map(|&r| r.clone()).collect(),
             &observed.iter().map(|&r| r.clone()).collect::<Vec<_>>(),
             rules,
-        );
+        )
+        .map(|mut a| {
+            // 바퀴당 한 행과 노선 정보 (D103)
+            a.form = Form::Trips;
+            for s in &mut a.sheets {
+                s.info = self.info.get(&s.name).cloned();
+            }
+            a
+        });
         // 실시간 파일을 먼저 옆으로 옮긴다: 엑셀이 열고 있으면 여기서 실패해 아무것도 바꾸지 않는다
         let name = self.live.file_name().unwrap_or_default().to_string_lossy();
         let aside = self.dir.join(format!("~완료전환_{name}"));

@@ -15,9 +15,10 @@ use chrono::{NaiveDateTime, TimeDelta};
 use crate::analyze::{AnalyzeError, RouteRules};
 use crate::api::{Client, KeyCheck};
 use crate::config::{Config, ConfigError};
-use crate::judge::{Event, Judge};
-use crate::record::{Recorder, SaveError};
-use crate::xlsx::Source;
+use crate::day::record_files;
+use crate::judge::{Event, Judge, Stop, type_label};
+use crate::record::{Done, ReanalyzeError, Recorder, SaveError, reanalyze};
+use crate::xlsx::{RouteInfo, Source};
 
 /// 화면 → 작업 스레드. 인증키를 실을 수 있어 `Debug`를 두지 않는다.
 pub enum Command {
@@ -57,6 +58,10 @@ pub enum Command {
     ScheduleStop(Option<NaiveDateTime>),
     /// ini 저장 (화면 스레드에서 파일을 쓰지 않으려고, D025). 경로, 설정
     SaveConfig(PathBuf, Box<Config>),
+    /// 기록 폴더의 기록 파일 목록: [`Update::RecordFiles`]로 답한다 (D105)
+    RecordFiles,
+    /// 기록 파일을 지금 모양으로 다시 분석해 새 `_완료_v2`를 쓴다 (D105)
+    Reanalyze(PathBuf),
     /// 마지막 저장, 분석이 끝나기를 기다린 뒤 끝낸다 (원본 【6-51】)
     Quit,
 }
@@ -115,6 +120,13 @@ pub enum Update {
     ScheduleReached {
         start: bool,
         applied: bool,
+    },
+    /// [`Command::RecordFiles`] 답: 기록 파일, 새 것부터
+    RecordFiles(Vec<PathBuf>),
+    /// [`Command::Reanalyze`] 결과: 읽은 파일, 새 `_완료_v2`와 불법 횟수
+    Reanalyzed {
+        src: PathBuf,
+        result: Result<Done, ReanalyzeError>,
     },
     /// 기록 중 갱신 한 번을 마쳤다: 마친 시각, 다음 갱신 예정 (화면 상태 줄, D083)
     Refreshed {
@@ -259,6 +271,18 @@ impl Session {
                     self.send(Update::ConfigFailed(e));
                 }
             }
+            Command::RecordFiles => {
+                self.send(Update::RecordFiles(record_files(&self.settings.dir)));
+            }
+            Command::Reanalyze(src) => {
+                let result = reanalyze(
+                    &src,
+                    &self.settings.rules,
+                    &self.route_info(),
+                    self.source(),
+                );
+                self.send(Update::Reanalyzed { src, result });
+            }
             Command::Quit => self.quit(),
         }
     }
@@ -400,6 +424,7 @@ impl Session {
     /// 원본 【6-36】【6-38】: 완료 전환 뒤 저장.
     fn auto_save(&mut self, recorder: &mut Recorder, now: NaiveDateTime) {
         recorder.source = self.source();
+        recorder.info = self.route_info();
         match recorder.rollover(now, &self.settings.rules) {
             Ok(Some(done)) => self.send(Update::Completed {
                 done: done.path,
@@ -419,6 +444,25 @@ impl Session {
             program: self.settings.program.clone(),
             routes: self.judge.routes().iter().map(|r| r.name.clone()).collect(),
         })
+    }
+
+    /// 노선 분석 탭 노선 정보: 탭 이름(노선 이름 앞 31자) → 지금 판정이 가진 노선 값 (D103)
+    fn route_info(&self) -> HashMap<String, RouteInfo> {
+        let stop = |s: &Stop| format!("{} ({})", s.name, s.ars);
+        self.judge
+            .routes()
+            .iter()
+            .map(|r| {
+                let info = RouteInfo {
+                    kind: type_label(&r.rtype).to_owned(),
+                    length: r.length.clone(),
+                    stops: r.stations.len(),
+                    first: stop(r.first_stop()),
+                    last: stop(r.last_stop()),
+                };
+                (r.name.chars().take(31).collect(), info)
+            })
+            .collect()
     }
 
     /// 갱신 주기. 시각 계산이 넘치지 않게 하루로 자른다 (원본은 주기에 상한이 없지만 하루 넘는 주기는 쓰지 않는다).
