@@ -59,13 +59,13 @@ jobs:
         run: |
           app="$HOME/대진여객 운행기록/대진여객 운행기록.app"
           sleep 10
-          pgrep -fl "$app/Contents/MacOS/"
+          screencapture -x "$RUNNER_TEMP/screen.png"
+          pgrep -fl Contents/MacOS/DJ_Bus_Drive_Recorder
           codesign --verify --strict "$app"
           plutil -lint "$app/Contents/Info.plist"
           file "$app/Contents/MacOS/"*
           ls -lA "$HOME/대진여객 운행기록"
           ls -l /System/Library/Fonts/SFNS.ttf /System/Library/Fonts/AppleSDGothicNeo.ttc
-          screencapture -x "$RUNNER_TEMP/screen.png"
 
       - name: 켜져 있으면 막고, 끄면 다시 설치되고, 기록은 남는지
         run: |
@@ -81,6 +81,20 @@ jobs:
           pgrep -fl "$dir/대진여객 운행기록.app/Contents/MacOS/"
           grep -q 기록 "$dir/시험기록.xlsx"
           ls -lA "$dir"
+
+      - name: 실패하면 원인 보기
+        if: failure()
+        run: |
+          app="$HOME/대진여객 운행기록/대진여객 운행기록.app"
+          ps -axo pid,command | grep '[D]J_Bus' || echo "켜져 있지 않음"
+          pgrep -fl "$app/Contents/MacOS/" || echo "한글 경로로는 못 찾음"
+          for f in "$HOME"/Library/Logs/DiagnosticReports/DJ_Bus*; do
+            [ -f "$f" ] && head -c 6000 "$f"
+          done
+          RUST_BACKTRACE=1 "$app/Contents/MacOS/DJ_Bus_Drive_Recorder" &
+          pid=$!
+          sleep 10
+          kill "$pid" || wait "$pid" || echo "직접 실행 종료 코드 $?"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
