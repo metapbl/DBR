@@ -29,7 +29,7 @@ CASES = {
     "example": EXAMPLE,
     "values": (
         "[keys]\nmain_key = gAAAAABkeyvalue==\nback_key = \n\n"
-        "[options]\nautostart = TRUE\nsource_sheet = no\nrefresh_interval = 40\ntheme = dark\nwindow = 10,20,1350,1000\n\n"
+        "[options]\nautostart = TRUE\nsource_sheet = no\nrefresh_interval = 40\ntheme = dark\nlog_file = off\nwindow = 10,20,1350,1000\n\n"
         "[routes]\nselected =  100100001:110A고려대 , ,bad,100100002:143,100100001:110A새이름\n\n"
         "[route_rules]\n143 = 4, 2\n1020 = 10\n110A고려대 = 6,3\n"
     ).encode("utf-8"),
@@ -41,14 +41,14 @@ CASES = {
     "no_header":b"autostart = on\n[options]\nrefresh_interval = 40\n",
     "bom": "\ufeff[options]\nrefresh_interval = 40\n".encode("utf-8"),
     "syntax": (
-        "[options]\n# 주석\n  ; 들여 쓴 주석\nrefresh_interval: 30\ntheme = light\nwindow = 1,2,3\n\n"
+        "[options]\n# 주석\n  ; 들여 쓴 주석\nrefresh_interval: 30\ntheme = light\nlog_file = on\nwindow = 1,2,3\n\n"
         "[Options]\nautostart = on\n\n"
         "[routes]\nselected = 1:a,\n  2:b\n\n[etc]\nx = 1\n  y\n\n[keys]\nmain_key =\nback_key =\n"
     ).encode("utf-8"),
     "crlf": b"[options]\r\nautostart = yes\r\nrefresh_interval = 15\r\n",
 }
 
-# 저장 비교: 입력에 [keys]·theme가 있어야 원본(없으면 [keys]를 새로 만들고 theme를 모름)과 Rust판([keys]를 안 만들고 theme를 늘 씀)의 결과가 같다
+# 저장 비교: 입력에 [keys]·theme·log_file이 있어야 원본(없으면 [keys]를 새로 만들고 theme·log_file을 모름)과 Rust판([keys]를 안 만들고 theme·log_file을 늘 씀)의 결과가 같다
 SAVE_CASES = ("values", "syntax")
 CHANGES = {"refresh_interval": 60, "autostart": True, "add_route": ("100100099", "1113"), "rule": ("1113", (14, 7))}
 

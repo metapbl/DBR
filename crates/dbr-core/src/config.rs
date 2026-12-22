@@ -44,6 +44,8 @@ pub struct Config {
     pub autostart: bool,
     /// `[options] source_sheet` — 엑셀 출처 시트
     pub source_sheet: bool,
+    /// `[options] log_file` — 로그를 파일로도 저장 (D114)
+    pub log_file: bool,
     /// `[options] refresh_interval` — 갱신 주기(초)
     pub refresh_interval: u64,
     /// `[routes] selected` — 체크한 노선 (노선ID, 노선명), 저장 순서대로
@@ -59,6 +61,7 @@ impl Default for Config {
         Self {
             autostart: false,
             source_sheet: true,
+            log_file: true,
             refresh_interval: DEFAULT_INTERVAL,
             selected: Vec::new(),
             rules: DEFAULT_RULES
@@ -108,6 +111,9 @@ impl Config {
         }
         if let Some(v) = doc.get("options", "source_sheet") {
             c.source_sheet = ini_bool(v);
+        }
+        if let Some(v) = doc.get("options", "log_file") {
+            c.log_file = ini_bool(v);
         }
         if let Some(v) = doc.get("options", "refresh_interval")
             && let Ok(v) = v.trim().parse::<u64>()
@@ -167,6 +173,7 @@ impl Config {
             self.refresh_interval.to_string(),
         );
         doc.set("options", "theme", self.theme.ini().to_owned());
+        doc.set("options", "log_file", on(self.log_file));
         let selected: Vec<String> = self
             .selected
             .iter()

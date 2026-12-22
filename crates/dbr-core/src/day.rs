@@ -31,6 +31,12 @@ pub fn live_name(now: NaiveDateTime) -> String {
     format!("{PREFIX}{}.xlsx", now.format("%Y%m%d_%H%M%S"))
 }
 
+/// 로그 파일 이름: `대진여객운행기록_YYYYMMDD_로그.txt` (영업일, D114).
+#[must_use]
+pub fn log_name(now: NaiveDateTime) -> String {
+    format!("{PREFIX}{}_로그.txt", business_day_of(now).format("%Y%m%d"))
+}
+
 /// 완료 파일 경로. 같은 이름이 있으면 `_완료_1`, `_완료_2` … 처음 비어 있는 이름 (기존 파일을 덮어쓰지 않는다, D014).
 #[must_use]
 pub fn done_path(dir: &Path, day: NaiveDate) -> PathBuf {

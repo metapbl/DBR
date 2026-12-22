@@ -48,20 +48,21 @@ pub const MENU_RECORD: [&str; 4] = [
     "기록 파일 다시 분석…",
     "프로그램 종료",
 ];
-pub const MENU_SETTINGS: [&str; 6] = [
+pub const MENU_SETTINGS: [&str; 7] = [
     "인증키 입력",
     "갱신주기 입력",
     "운행 횟수 · 교대 설정",
     "엑셀 출처 표시 시트 추가",
     "실행 시 자동 기록 시작",
     "테마",
+    "로그 파일 저장",
 ];
 pub const MENU_THEME: [(&str, Theme); 3] = [
     ("시스템 기본", Theme::System),
     ("라이트모드", Theme::Light),
     ("다크모드", Theme::Dark),
 ];
-pub const MENU_HELP: [&str; 3] = ["단축키", "API 현황 보기", "프로그램 정보 보기"];
+pub const MENU_HELP: [&str; 4] = ["단축키", "API 현황 보기", "프로그램 정보 보기", "사용 설명"];
 pub const MENUS: [&str; 3] = ["기록", "설정", "도움말"];
 /// 노선 목록의 종류 색 점 지름 (점)
 const DOT: f32 = 10.0;
@@ -87,6 +88,7 @@ const SLEEP_NOTE: &str = "(주의) 기록 중 자동 절전은 프로그램이 �
 
 const RECORD_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::R);
 const FOLDER_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+const HELP_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F1);
 
 /// 기록 표 한 행 (원본 【5】: 시각·노선·차량번호·상태)
 struct Row {
@@ -267,6 +269,8 @@ impl Diag {
 
 /// [도움말] 창 (원본 【6-49】【6-50】, F11 단축키)
 enum Help {
+    /// 사용 설명에서 고른 항목 (D116)
+    Manual(usize),
     Shortcuts,
     /// 작업 스레드 답을 기다리면 `None`
     Api(Option<([u32; 5], [u32; 5])>),
@@ -336,7 +340,7 @@ impl App {
         diag: Option<Diag>,
     ) -> Self {
         let ctx = cc.egui_ctx.clone();
-        let mut log = Log::default();
+        let mut log = Log::new(config.log_file.then(|| dir.clone()));
         let autostart = config.autostart;
         let licenses = dir.join("licenses");
         let fonts = fonts.unwrap_or_else(|| {
@@ -754,10 +758,12 @@ impl App {
     }
 
     fn help_dialog(&mut self, ctx: &egui::Context) {
-        let open = match &self.help {
+        let open = match &mut self.help {
             None => return,
+            Some(Help::Manual(section)) => dialogs::manual(ctx, section),
             Some(Help::Shortcuts) => {
                 let keys = [
+                    (ctx.format_shortcut(&HELP_KEY), "사용 설명"),
                     (ctx.format_shortcut(&RECORD_KEY), "기록 시작 / 기록 중지"),
                     (
                         ctx.format_shortcut(&FOLDER_KEY),
@@ -997,6 +1003,13 @@ impl App {
             ui.menu_button(MENUS[0], |ui| self.record_menu(ui));
             ui.menu_button(MENUS[1], |ui| self.settings_menu(ui));
             ui.menu_button(MENUS[2], |ui| {
+                let shortcut = ui.ctx().format_shortcut(&HELP_KEY);
+                if ui
+                    .add(egui::Button::new(MENU_HELP[3]).shortcut_text(shortcut))
+                    .clicked()
+                {
+                    self.help = Some(Help::Manual(0));
+                }
                 if ui.button(MENU_HELP[0]).clicked() {
                     self.help = Some(Help::Shortcuts);
                 }
@@ -1279,6 +1292,19 @@ impl App {
             self.save_config();
             let state = if on { "켜짐" } else { "꺼짐" };
             self.note(&format!("⚙ 엑셀 출처 표시 시트 추가: {state}"));
+        }
+        if tick(ui, self.config.log_file, MENU_SETTINGS[6], false).clicked() {
+            self.config.log_file = !self.config.log_file;
+            self.save_config();
+            if self.config.log_file {
+                if let Some(dir) = self.config_path.parent() {
+                    self.log.save_to(dir.to_path_buf());
+                }
+                self.note("⚙ 로그 파일 저장: 켜짐");
+            } else {
+                self.note("⚙ 로그 파일 저장: 꺼짐");
+                self.log.stop_saving();
+            }
         }
         // 원본: 인증키가 없으면 켤 수 없다
         let autostart = self.config.autostart && self.has_key();
@@ -1664,6 +1690,7 @@ impl eframe::App for App {
         {
             self.note(&line);
         }
+        self.log.check_file(Local::now().time());
         self.handle_updates();
         self.handle_vault();
         // 창 닫기는 묻고 닫는다 (원본 【6-51】)
@@ -1676,6 +1703,9 @@ impl eframe::App for App {
             && (self.recording() || (self.ready && self.has_key()))
         {
             self.toggle_record();
+        }
+        if ui.input_mut(|i| i.consume_shortcut(&HELP_KEY)) && self.help.is_none() {
+            self.help = Some(Help::Manual(0));
         }
         if ui.input_mut(|i| i.consume_shortcut(&FOLDER_KEY))
             && let Some(path) = self.live.clone()
@@ -1762,6 +1792,11 @@ impl eframe::App for App {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+        // 끝낼 때의 저장 결과까지 로그 파일에 남긴다
+        while let Ok(update) = self.updates.try_recv() {
+            self.log.update(Local::now().time(), &update);
+        }
+        self.log.stop_saving();
     }
 }
 

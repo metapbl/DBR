@@ -865,6 +865,110 @@ pub fn api_status(ctx: &egui::Context, stats: Option<&([u32; 5], [u32; 5])>) -> 
     open && !response.should_close()
 }
 
+/// 사용 설명 (D116): `# 항목`, `## 제목`, `- 점 줄`, 그 밖은 문단. `` ` `` 사이는 굵게
+const MANUAL: &str = include_str!("help.md");
+
+/// 사용 설명의 항목들: (이름, 줄들)
+fn manual_sections() -> Vec<(&'static str, Vec<&'static str>)> {
+    let mut sections: Vec<(&str, Vec<&str>)> = Vec::new();
+    for line in MANUAL.lines().filter(|l| !l.is_empty()) {
+        if let Some(name) = line.strip_prefix("# ") {
+            sections.push((name, Vec::new()));
+        } else if let Some((_, lines)) = sections.last_mut() {
+            lines.push(line);
+        }
+    }
+    sections
+}
+
+/// 줄바꿈되는 한 문단
+fn paragraph(ui: &mut Ui, text: &str) {
+    let mut job = egui::text::LayoutJob::default();
+    for (i, part) in text.split('`').enumerate() {
+        let part = egui::RichText::new(part);
+        let part = if i % 2 == 1 {
+            part.family(egui::FontFamily::Name("bold".into()))
+        } else {
+            part
+        };
+        part.append_to(
+            &mut job,
+            ui.style(),
+            egui::FontSelection::Default,
+            Align::Center,
+        );
+    }
+    ui.add(egui::Label::new(job).wrap());
+}
+
+fn manual_line(ui: &mut Ui, line: &str) {
+    if let Some(title) = line.strip_prefix("## ") {
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(title).heading());
+    } else if let Some(item) = line.strip_prefix("- ") {
+        ui.horizontal_top(|ui| {
+            ui.label("•");
+            paragraph(ui, item);
+        });
+    } else {
+        paragraph(ui, line);
+    }
+}
+
+/// 사용 설명 창 (D116). `section`: 고른 항목. 닫으면 `false`
+pub fn manual(ctx: &egui::Context, section: &mut usize) -> bool {
+    let mut open = true;
+    let response = modal(ctx, "manual").show(ctx, |ui| {
+        let k = crate::app::text_k(ui);
+        let screen = ctx.content_rect();
+        ui.set_width((780.0 * k).min(screen.width() * 0.9));
+        if title_bar(ui, "사용 설명") {
+            open = false;
+        }
+        let sections = manual_sections();
+        let height = screen.height() * 0.7;
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(160.0 * k);
+                for (i, (name, _)) in sections.iter().enumerate() {
+                    if ui.selectable_label(*section == i, *name).clicked() {
+                        *section = i;
+                    }
+                }
+            });
+            egui::ScrollArea::vertical()
+                .id_salt(*section)
+                .auto_shrink(false)
+                .max_height(height)
+                .min_scrolled_height(height)
+                .show(ui, |ui| {
+                    // 마우스 없이도 넘길 수 있게
+                    for (key, way) in [(Key::PageDown, -0.9), (Key::PageUp, 0.9)] {
+                        if ui.input(|i| i.key_pressed(key)) {
+                            ui.scroll_with_delta(Vec2::new(0.0, height * way));
+                        }
+                    }
+                    // 스크롤 칸은 바깥의 가로 배치를 물려받는다
+                    ui.vertical(|ui| {
+                        for line in &sections[*section].1 {
+                            manual_line(ui, line);
+                        }
+                    });
+                });
+        });
+        ui.separator();
+        // 한 줄 높이로 묶는다: 남은 높이를 차지하면 앱 창을 줄여도 이 창이 줄지 않는다
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(keyed("닫기", "Esc")).clicked() {
+                    open = false;
+                }
+            });
+        });
+    });
+    open && !response.should_close()
+}
+
 /// 단축키 창 (F11). (단축키, 하는 일). 닫으면 `false`
 pub fn shortcuts(ctx: &egui::Context, keys: &[(String, &str)]) -> bool {
     let mut open = true;
@@ -1110,6 +1214,24 @@ mod tests {
         let source = include_str!("../../../DJ_Bus_Drive_Recorder_v1_60.py");
         assert!(source.contains("● 만든이 : 박 국 환 ( "));
         assert!(source.contains("● 데이터 출처 : 공공데이터포털 Open API ( "));
+    }
+
+    #[test]
+    fn dialogs_manual_names_real_menus() {
+        use crate::app::{MENU_HELP, MENU_RECORD, MENU_SETTINGS, MENUS};
+        let menus = [&MENUS[..], &MENU_RECORD, &MENU_SETTINGS, &MENU_HELP].concat();
+        let sections = manual_sections();
+        assert_eq!(sections.len(), 8);
+        for (name, lines) in sections {
+            assert!(!lines.is_empty(), "{name}");
+            for line in lines {
+                assert_eq!(line.matches('`').count() % 2, 0, "{line}");
+                for part in line.split('[').skip(1) {
+                    let menu = part.split(']').next().unwrap_or_default();
+                    assert!(menus.contains(&menu), "메뉴에 없음: [{menu}]");
+                }
+            }
+        }
     }
 
     #[test]

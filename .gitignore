@@ -16,6 +16,7 @@ __pycache__/
 # 사용자 설정 (인증키 포함)
 DJ_Bus_Config.ini
 *운행기록_*.xlsx
+*운행기록_*_로그.txt
 
 # 에디터 · OS
 .vscode/

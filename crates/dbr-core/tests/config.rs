@@ -45,6 +45,8 @@ fn config_load_new_keys() {
     assert_eq!(load("values").theme, Theme::Dark);
     assert_eq!(load("syntax").theme, Theme::Light);
     assert_eq!(load("example").theme, Theme::System);
+    assert!(!load("values").log_file);
+    assert!(load("crlf").log_file, "없으면 켜짐");
 }
 
 #[test]
@@ -98,6 +100,7 @@ fn config_save_new_file_round_trip() {
     let c = Config {
         autostart: true,
         source_sheet: false,
+        log_file: false,
         refresh_interval: 40,
         selected: vec![("100100001".into(), "110A고려대".into())],
         rules: vec![("143".into(), (4, 2))],
