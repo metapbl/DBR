@@ -1,0 +1,72 @@
+# macOS에서 테스트와 한 줄 설치를 확인한다 (계획 3 작업 4). 손으로 실행: gh workflow run mac.yml
+# 인증키는 넣지 않는다. 기록은 실제 Mac에서 확인한다.
+name: macOS
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-26-intel, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      RAW: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/install_mac.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 테스트
+        run: cargo test --workspace --locked
+
+      - name: 한 줄 설치 (시간과 임시 폴더 크기를 잰다)
+        run: |
+          (while sleep 5; do du -sk "${TMPDIR:-/tmp}"/dbr.* 2>/dev/null || true; done >"$RUNNER_TEMP/size.txt") &
+          sampler=$!
+          start=$SECONDS
+          curl -fsSL "$RAW" | DBR_REF="$GITHUB_SHA" /bin/bash
+          echo "걸린 시간: $((SECONDS - start))초"
+          kill "$sampler"
+          echo "임시 폴더 최대: $(($(sort -n "$RUNNER_TEMP/size.txt" | tail -n 1 | cut -f 1) / 1024))MB"
+          ls -A "${TMPDIR:-/tmp}" | grep '^dbr\.' && exit 1 || true
+
+      - name: 앱이 10초 동안 꺼지지 않는지, 화면 캡처
+        run: |
+          app="$HOME/대진여객 운행기록/대진여객 운행기록.app"
+          sleep 10
+          pgrep -fl "$app/Contents/MacOS/"
+          codesign --verify --strict "$app"
+          plutil -lint "$app/Contents/Info.plist"
+          file "$app/Contents/MacOS/"*
+          ls -lA "$HOME/대진여객 운행기록"
+          ls -l /System/Library/Fonts/SFNS.ttf /System/Library/Fonts/AppleSDGothicNeo.ttc
+          screencapture -x "$RUNNER_TEMP/screen.png"
+
+      - name: 켜져 있으면 막고, 끄면 다시 설치되고, 기록은 남는지
+        run: |
+          dir="$HOME/대진여객 운행기록"
+          echo 기록 >"$dir/시험기록.xlsx"
+          if curl -fsSL "$RAW" | DBR_REF="$GITHUB_SHA" /bin/bash; then
+            echo "켜져 있는데 설치됨"; exit 1
+          fi
+          pkill -f "$dir/대진여객 운행기록.app/Contents/MacOS/"
+          sleep 3
+          curl -fsSL "$RAW" | DBR_REF="$GITHUB_SHA" /bin/bash
+          sleep 10
+          pgrep -fl "$dir/대진여객 운행기록.app/Contents/MacOS/"
+          grep -q 기록 "$dir/시험기록.xlsx"
+          ls -lA "$dir"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screen-${{ matrix.os }}
+          path: ${{ runner.temp }}/screen.png
+          if-no-files-found: ignore
