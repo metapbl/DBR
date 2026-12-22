@@ -15,6 +15,7 @@ use chrono::{Local, NaiveDateTime};
 use dbr_core::api::{BASE_URL, Client, KeyCheck, TIMEOUT};
 use dbr_core::config::{Config, Theme};
 use dbr_core::judge::{CORP_NAME, Event};
+use dbr_core::record::{Done, ReanalyzeError};
 use dbr_core::session::{Command, Session, Settings, Update};
 use eframe::egui::{
     self, Align, CentralPanel, Color32, CornerRadius, FontData, FontDefinitions, FontFamily,
@@ -571,6 +572,9 @@ impl App {
                 }
                 // 영업일이 바뀌면 경로 표시·[파일열기]·[폴더열기]도 새 실시간 파일로 (원본 【6-8】)
                 Update::Completed { live, .. } => self.live = Some(live),
+                Update::Reanalyzed { src, result } => {
+                    self.notice = Some(reanalyzed_text(&src, &result));
+                }
                 Update::RecordFiles(files) => {
                     if let Some(dialog) = &mut self.reanalyze_dialog {
                         dialog.files = Some(files);
@@ -581,7 +585,6 @@ impl App {
                 | Update::CompleteFailed(_)
                 | Update::Woke { .. }
                 | Update::ConfigFailed(_)
-                | Update::Reanalyzed { .. }
                 | Update::KeysChecked { .. } => {}
             }
         }
@@ -1085,6 +1088,9 @@ impl App {
             ui.scope_id().with(("route_row", id)),
             egui::Sense::click(),
         );
+        row.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, checked, format!("{name} 지도 보기"))
+        });
         let fill = if on {
             ui.visuals().selection.bg_fill
         } else if checked && row.hovered() {
@@ -1097,6 +1103,10 @@ impl App {
         let weak = ui.visuals().weak_text_color();
         ui.allocate_ui_with_layout(rect.size(), Layout::left_to_right(Align::Center), |ui| {
             let check = ui.add_enabled_ui(unlocked, |ui| tick(ui, checked, "", false));
+            // 화면 읽기: 이름은 옆에 따로 그리므로 여기서 알린다 (D108)
+            check.inner.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::CheckBox, unlocked, checked, name)
+            });
             if check.inner.clicked() {
                 self.check_route(id, name, !checked);
             }
@@ -1739,6 +1749,7 @@ impl eframe::App for App {
         });
         let ctx = self.ctx.clone();
         self.dialogs(&ctx);
+        focus_ring(&ctx);
     }
 
     fn persist_egui_memory(&self) -> bool {
@@ -1752,6 +1763,41 @@ impl eframe::App for App {
             let _ = worker.join();
         }
     }
+}
+
+/// 다시 분석 결과 알림 (D108)
+fn reanalyzed_text(src: &Path, result: &Result<Done, ReanalyzeError>) -> String {
+    let name = |p: &Path| p.file_name().unwrap_or_default().display().to_string();
+    match result {
+        Ok(done) => format!(
+            "다시 분석한 파일을 만들었습니다.\n{} (불법 {}회)",
+            name(&done.path),
+            done.analysis.as_ref().map_or(0, |n| *n)
+        ),
+        Err(e) => format!("다시 분석하지 못했습니다.\n{}: {e}", name(src)),
+    }
+}
+
+/// 키보드 초점이 있는 것에 강조색 테두리를 두른다. egui 기본은 바탕만 조금 바뀌어 안 보인다 (D108)
+fn focus_ring(ctx: &egui::Context) {
+    let Some(r) = ctx
+        .memory(egui::Memory::focused)
+        .and_then(|id| ctx.read_response(id))
+    else {
+        return;
+    };
+    // 스크롤로 가려진 부분은 빼고
+    if !r.interact_rect.is_positive() {
+        return;
+    }
+    let dark = ctx.global_style().visuals.dark_mode;
+    let c = theme::derive(if dark { &System::DARK } else { &System::LIGHT }, false).accent;
+    ctx.layer_painter(r.layer_id).rect_stroke(
+        r.interact_rect.expand(1.0),
+        4.0,
+        Stroke::new(2.0, Color32::from_rgb(c.r, c.g, c.b)),
+        egui::StrokeKind::Outside,
+    );
 }
 
 /// Arche 라이트·다크 색 (D020: 고대비는 따르지 않음, 강조색은 Windows 기본 파랑)
