@@ -1974,7 +1974,6 @@ fn font_candidates() -> (Candidates, Candidates) {
             vec![(fonts.join("malgun.ttf"), 0)],
         )
     } else if cfg!(target_os = "macos") {
-        // shortcut: macOS 경로는 기억에 기댄 값, 계획 3에서 사용자 Mac으로 확인
         (
             vec![("/System/Library/Fonts/SFNS.ttf".into(), 0)],
             vec![("/System/Library/Fonts/AppleSDGothicNeo.ttc".into(), 0)],
