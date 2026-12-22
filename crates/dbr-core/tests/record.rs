@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use calamine::{Data, FillPattern, Reader, Xlsx, open_workbook};
 use chrono::NaiveDateTime;
 use dbr_core::analyze::RouteRules;
-use dbr_core::record::{Recorder, SaveError, reanalyze};
+use dbr_core::record::{Recorder, reanalyze};
 use dbr_core::xlsx::{Record, SOURCE_SHEET, Source, column_widths, read_done};
 
 /// `tools/make_live_golden.py`의 `RECORDS`와 같다.
@@ -454,7 +454,10 @@ fn record_locked_file_skips_save_and_catches_up() {
     let guard = lock(rec.live_path());
     rec.push(record(RECORDS[3]));
     let err = rec.save(at("2026-12-09 10:00:30")).unwrap_err();
-    assert!(matches!(err, SaveError::Locked(_)), "{err:?}");
+    assert!(
+        matches!(err, dbr_core::record::SaveError::Locked(_)),
+        "{err:?}"
+    );
     assert_eq!(err.to_string(), "엑셀 파일이 열려 있어 저장을 건너뜁니다.");
     assert!(rec.unsaved());
     assert_eq!(

@@ -6,7 +6,32 @@ permissions:
   contents: read
 
 jobs:
-  mac:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-26-intel, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 테스트
+        # 건너뛰는 6개는 실제 운행기록(fixtures/analysis/, git 제외)을 읽는다. 사용자 PC에서 돌린다
+        run: >-
+          cargo test --workspace --locked --no-fail-fast --
+          --skip analyze_values_
+          --skip analyze_format_matches_v24_golden
+          --skip missing_rows_in_real_days_keep_cars
+          --skip trip_tab_has_date_route_info_and_one_row_per_trip
+          --skip trips_agree_with_v24_on_golden_days
+
+  install:
     strategy:
       fail-fast: false
       matrix:
@@ -19,13 +44,6 @@ jobs:
     env:
       RAW: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/install_mac.sh
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: 테스트
-        run: cargo test --workspace --locked
-
       - name: 한 줄 설치 (시간과 임시 폴더 크기를 잰다)
         run: |
           (while sleep 5; do du -sk "${TMPDIR:-/tmp}"/dbr.* 2>/dev/null || true; done >"$RUNNER_TEMP/size.txt") &
