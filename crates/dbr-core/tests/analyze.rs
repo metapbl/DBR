@@ -597,9 +597,9 @@ fn missing_arrival_filled_from_observation_is_judged() {
         rec(&t("12:00"), "운행종료", "F (01006)"),
     ];
     let observed = [
-        rec(&t("07:00"), "도착 누락", "E (01005) · 5번째 정류소"),
-        rec(&t("09:30"), "도착 누락", "B (01002) · 2번째 정류소"),
-        rec(&t("09:55"), "도착 누락", "C (01003) · 3번째 정류소"),
+        rec(&t("07:00"), "종점도착 누락", "E (01005) · 5번째 정류소"),
+        rec(&t("09:30"), "종점도착 누락", "B (01002) · 2번째 정류소"),
+        rec(&t("09:55"), "종점도착 누락", "C (01003) · 3번째 정류소"),
     ];
     let (rows, gh, illegal) = view(records, &observed, 2);
     assert_eq!(
@@ -627,7 +627,7 @@ fn stopped_observation_does_not_fill_arrival() {
     ];
     let observed = [rec(
         &t("09:55"),
-        "도착 누락",
+        "종점도착 누락",
         "C (01003) · 3번째 정류소 · 기록 중지",
     )];
     let (rows, gh, illegal) = view(records, &observed, 2);

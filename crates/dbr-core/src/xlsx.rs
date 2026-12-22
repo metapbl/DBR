@@ -47,8 +47,15 @@ impl Record {
     }
 }
 
-/// 도착 누락 관찰 시트 이름 (D093). 머리글은 데이터 시트와 같고 구분 칸이 "도착 누락".
+/// 도착 누락 관찰 시트 이름 (D093). 열은 데이터 시트와 같고 구분 칸이 "종점도착 누락", 정류소 머리글만 다르다 (D107).
 pub const OBSERVED_SHEET: &str = "누락 관찰";
+const OBSERVED_COLS: [&str; 5] = [
+    DATA_COLS[0],
+    DATA_COLS[1],
+    "마지막으로 탐지된 정류소이름(번호)",
+    DATA_COLS[3],
+    DATA_COLS[4],
+];
 
 /// "출처 및 수집방법" 시트 이름 (원본 `_SRC_SHEET_NAME`).
 pub const SOURCE_SHEET: &str = "출처 및 수집방법";
@@ -859,7 +866,7 @@ pub fn write_live(
         let first = sheets
             .iter()
             .find(|(_, rows)| !rows.is_empty())
-            .map_or_else(Vec::new, |(_, rows)| data_widths(rows));
+            .map_or_else(Vec::new, |(_, rows)| data_widths(rows, DATA_COLS));
         match analysis.form {
             Form::V24 => write_route_sheets(&mut wb, analysis, &first)?,
             Form::Trips => write_trip_sheets(&mut wb, analysis)?,
@@ -877,7 +884,12 @@ pub fn write_live(
     for (name, rows) in all.chain(observed) {
         let ws = wb.add_worksheet();
         ws.set_name(name)?;
-        for (c, h) in (0u16..).zip(DATA_COLS) {
+        let cols = if name == OBSERVED_SHEET {
+            OBSERVED_COLS
+        } else {
+            DATA_COLS
+        };
+        for (c, h) in (0u16..).zip(cols) {
             if rows.is_empty() {
                 ws.write_string(0, c, h)?;
             } else {
@@ -892,7 +904,7 @@ pub fn write_live(
         if rows.is_empty() {
             continue;
         }
-        for (c, w) in data_widths(rows) {
+        for (c, w) in data_widths(rows, cols) {
             set_width(ws, c, w)?;
         }
     }
@@ -903,9 +915,9 @@ pub fn write_live(
 }
 
 /// 기록 시트 A~E열 폭 (원본 _axs의 cw: 열별 덧셈, 운행시작/종료는 분석 파일과 같은 18 고정).
-fn data_widths(rows: &[&Record]) -> Widths {
+fn data_widths(rows: &[&Record], cols: [&str; 5]) -> Widths {
     (0u16..)
-        .zip(DATA_COLS)
+        .zip(cols)
         .map(|(c, h)| {
             let i = usize::from(c);
             let longest = rows
@@ -918,8 +930,12 @@ fn data_widths(rows: &[&Record]) -> Widths {
                 0 => longest + 1,
                 1 => 18,
                 // 한글이 많으면 원본 덧셈보다 넓게 (순번·`기록 중지`가 붙은 칸, D101)
-                2 => (longest + 15)
-                    .max(rows.iter().map(|r| text_width(&r.stop)).max().unwrap_or(0) + 4),
+                2 => rows
+                    .iter()
+                    .map(|r| text_width(&r.stop))
+                    .fold(text_width(h), usize::max)
+                    .saturating_add(4)
+                    .max(longest + 15),
                 3 => longest + 8,
                 _ => longest + 5,
             };

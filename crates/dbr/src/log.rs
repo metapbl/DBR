@@ -93,7 +93,7 @@ fn event_line(e: &Event) -> Option<String> {
     Some(match e {
         Event::Record { record, status } => format!("★ {} {} → {status}", record.route, record.car),
         Event::Observed(r) => format!(
-            "☆ {} {} → [도착 누락] 마지막 확인 {} {}",
+            "☆ {} {} → [종점도착 누락] 마지막 확인 {} {}",
             r.route, r.car, r.stop, r.time
         ),
         Event::Suspended { route, first } => {
@@ -317,7 +317,7 @@ mod tests {
     fn observed_log_line() {
         let record = Record {
             time: "2026-12-09 14:00:00".into(),
-            kind: "도착 누락".into(),
+            kind: "종점도착 누락".into(),
             stop: "C (01003) · 3번째 정류소".into(),
             route: "143".into(),
             car: "서울74사1234".into(),
@@ -325,7 +325,7 @@ mod tests {
         assert_eq!(
             lines(&Update::Judge(Event::Observed(record))),
             [
-                "☆ 143 서울74사1234 → [도착 누락] 마지막 확인 C (01003) · 3번째 정류소 2026-12-09 14:00:00"
+                "☆ 143 서울74사1234 → [종점도착 누락] 마지막 확인 C (01003) · 3번째 정류소 2026-12-09 14:00:00"
             ]
         );
     }

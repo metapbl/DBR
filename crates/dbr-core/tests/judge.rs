@@ -938,8 +938,8 @@ fn open_trip_is_observed_at_service_end() {
     assert_eq!(
         rows(&events),
         [
-            row("22:50", "도착 누락", "A (01001)"),
-            row("22:50", "도착 누락", "C (01003) · 3번째 정류소"),
+            row("22:50", "종점도착 누락", "A (01001)"),
+            row("22:50", "종점도착 누락", "C (01003) · 3번째 정류소"),
         ]
     );
     // 운행 종료를 알리기 전에 닫는다
@@ -1000,7 +1000,7 @@ fn service_end_waits_for_arrival_until_eta_plus_30_minutes() {
     server.check("23:51");
     assert_eq!(
         rows(&events),
-        [row("23:00", "도착 누락", "C (01003) · 3번째 정류소")]
+        [row("23:00", "종점도착 누락", "C (01003) · 3번째 정류소")]
     );
     assert!(
         matches!(events.last(), Some(Event::Suspended { .. })),
@@ -1018,7 +1018,7 @@ fn open_trip_is_observed_when_recording_stops() {
     // 도착이 아니라 끈 때의 위치라는 표시 (D095)
     assert_eq!(
         rows(&judge.finish()),
-        [row("13:50", "도착 누락", "A (01001) · 기록 중지")]
+        [row("13:50", "종점도착 누락", "A (01001) · 기록 중지")]
     );
     assert_eq!(rows(&judge.finish()), []);
 }
@@ -1043,7 +1043,7 @@ fn open_trip_is_observed_when_business_day_changes() {
     assert_eq!(
         got,
         [
-            row("02:50", "도착 누락", "B (01002) · 2번째 정류소"),
+            row("02:50", "종점도착 누락", "B (01002) · 2번째 정류소"),
             row("03:00", "운행시작", "A (01001)"),
         ]
     );
@@ -1067,7 +1067,7 @@ fn missed_arrival_new_trip_when_stop_goes_back_3() {
         got,
         [
             row("14:00", "운행시작", "E (01005) · 5번째 정류소"),
-            row("14:00", "도착 누락", "E (01005) · 5번째 정류소"),
+            row("14:00", "종점도착 누락", "E (01005) · 5번째 정류소"),
             row("14:20", "운행시작", "B (01002) · 2번째 정류소"),
         ]
     );
@@ -1083,7 +1083,7 @@ fn missed_arrival_new_trip_after_one_trip_time() {
         new,
         [
             row("14:00", "운행시작", "B (01002) · 2번째 정류소"),
-            row("14:00", "도착 누락", "B (01002) · 2번째 정류소"),
+            row("14:00", "종점도착 누락", "B (01002) · 2번째 정류소"),
             row("16:01", "운행시작", "D (01004) · 4번째 정류소"),
         ]
     );
@@ -1133,7 +1133,7 @@ fn without_trip_time_falls_back_to_eta_plus_30_minutes() {
     assert_eq!(
         got,
         [
-            row("14:00", "도착 누락", "B (01002) · 2번째 정류소"),
+            row("14:00", "종점도착 누락", "B (01002) · 2번째 정류소"),
             row("14:41", "운행시작", "D (01004) · 4번째 정류소"),
         ]
     );

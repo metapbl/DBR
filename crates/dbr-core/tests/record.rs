@@ -236,7 +236,7 @@ fn record_observed_sheet_follows_business_day() {
     let obs = |time| {
         record([
             time,
-            "도착 누락",
+            "종점도착 누락",
             "C (01003) · 3번째 정류소",
             "143",
             "서울74사1234",
@@ -289,7 +289,7 @@ fn reanalyze_writes_new_v2_file_and_keeps_original() {
     }
     rec.push_observed(record([
         "2026-12-09 02:40:00",
-        "도착 누락",
+        "종점도착 누락",
         "C (01003) · 3번째 정류소",
         "143",
         "서울74사1967",
@@ -333,7 +333,7 @@ fn record_stop_column_fits_korean_text() {
     rec.push(record(RECORDS[3]));
     rec.push_observed(record([
         "2026-12-09 10:00:00",
-        "도착 누락",
+        "종점도착 누락",
         "창경궁.서울대학교병원 (01002) · 14번째 정류소 · 기록 중지",
         "143",
         "서울74사1234",
@@ -348,6 +348,11 @@ fn record_stop_column_fits_korean_text() {
             .1
     };
     assert!((width("누락 관찰") - 61.0).abs() < 1e-9);
+    // 관찰 탭은 정류소 머리글만 다르다 (D107)
+    let all = sheets(rec.live_path());
+    let head = |sheet: &str| all.iter().find(|(n, ..)| n == sheet).unwrap().1[0][2].clone();
+    assert_eq!(head("누락 관찰"), "마지막으로 탐지된 정류소이름(번호)");
+    assert_eq!(head("2026-12-09"), "정류소이름(번호)");
 }
 
 #[test]

@@ -38,7 +38,7 @@ pub fn type_label(rtype: &str) -> &'static str {
 pub enum Event {
     /// 운행 기록 한 행. `status`: 로그·기록 표에 쓰는 "[정류소(번호) 출발]" 같은 설명
     Record { record: Record, status: String },
-    /// 도착을 놓친 바퀴 (D093): 마지막으로 본 시각·정류소(순번). `kind`는 "도착 누락"
+    /// 도착을 놓친 바퀴 (D093): 마지막으로 본 시각·정류소(순번). `kind`는 "종점도착 누락"
     Observed(Record),
     /// 운행이 끝나 첫차 `first` 5분 전까지 위치 조회를 멈춘다
     Suspended { route: String, first: String },
@@ -511,7 +511,7 @@ impl Judge {
             };
             let last = Record {
                 time: format_datetm(bus.get("dataTm").map(String::as_str), now),
-                kind: "도착 누락".to_owned(),
+                kind: "종점도착 누락".to_owned(),
                 stop: place.clone(),
                 route: route.name.clone(),
                 car: car.to_owned(),
