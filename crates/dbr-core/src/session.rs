@@ -164,6 +164,8 @@ pub type Sink = Box<dyn FnMut(Update) + Send>;
 const WAKE_SLACK: TimeDelta = TimeDelta::seconds(60);
 /// 명령이 없어도 예약·깨어남을 보는 간격 (원본 예약 타이머 1초)
 const POLL: Duration = Duration::from_secs(1);
+/// 새 기록이 없을 때 실패한 완료 전환을 다시 해 보는 간격 (D109)
+const COMPLETE_RETRY: TimeDelta = TimeDelta::minutes(10);
 
 pub struct Session {
     client: Client,
@@ -178,6 +180,8 @@ pub struct Session {
     due: NaiveDateTime,
     /// 마지막 갱신이 끝난 시각
     refreshed: NaiveDateTime,
+    /// 완료 전환이 실패하면 새 기록이 없는 동안 이때까지 다시 하지 않는다
+    complete_after: NaiveDateTime,
     start_at: Option<NaiveDateTime>,
     stop_at: Option<NaiveDateTime>,
 }
@@ -196,6 +200,7 @@ impl Session {
             recorder: None,
             due: now,
             refreshed: now,
+            complete_after: now,
             start_at: None,
             stop_at: None,
         }
@@ -402,7 +407,9 @@ impl Session {
         };
         keep_records(&mut recorder, &events);
         self.send_events(events);
-        if recorder.unsaved() {
+        // 새 기록이 없어도 하루가 끝났으면 완료 전환 (D109)
+        recorder.day_over = self.judge.day_over(now);
+        if recorder.unsaved() || (now >= self.complete_after && recorder.completable(now)) {
             self.auto_save(&mut recorder, now);
         }
         self.recorder = Some(recorder);
@@ -432,7 +439,10 @@ impl Session {
                 analysis: done.analysis,
             }),
             Ok(None) => {}
-            Err(e) => self.send(Update::CompleteFailed(e)),
+            Err(e) => {
+                self.complete_after = now + COMPLETE_RETRY;
+                self.send(Update::CompleteFailed(e));
+            }
         }
         if let Err(e) = recorder.save(now) {
             self.send(Update::SaveFailed(e));

@@ -365,6 +365,19 @@ impl Judge {
         events
     }
 
+    /// 오늘 영업일의 운행이 모두 끝났는지: 모든 노선이 다음 영업일까지 위치 조회를 멈췄다 (D109).
+    /// 도착을 기다리는 바퀴가 있거나 첫차를 모르는 노선은 그렇게 멈추지 않는다.
+    #[must_use]
+    pub fn day_over(&self, now: NaiveDateTime) -> bool {
+        let today = business_day_of(now);
+        !self.routes.is_empty()
+            && self.routes.iter().all(|r| {
+                self.suspend_until
+                    .get(&r.id)
+                    .is_some_and(|t| business_day_of(*t) > today)
+            })
+    }
+
     /// 갱신 한 번 (원본 【6-34】). `now`: 이 갱신의 시각.
     pub fn step(&mut self, api: &mut Client, now: NaiveDateTime) -> Vec<Event> {
         if now.date() != self.last_date {

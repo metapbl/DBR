@@ -3,7 +3,7 @@
 //! 자동 저장 한 번 = [`Recorder::rollover`] 뒤 [`Recorder::save`]. 기록 중지·창 닫기 때의 마지막 저장은 `save`만 (원본 【6-37】).
 //! 완료 전환은 지난 영업일 기록을 분석해 원자료·도착 누락·노선 분석 탭을 `_완료` 한 파일에 쓴다 (D092, 원본은 `_분석완료`를 따로).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -117,13 +117,13 @@ pub struct Recorder {
     records: Vec<Record>,
     /// 도착 누락 관찰 (D093), 기록과 같은 영업일 규칙
     observed: Vec<Record>,
-    /// 완료 파일로 넘긴 영업일
-    completed: HashSet<NaiveDate>,
     saved: usize,
     /// 출처 시트 (옵션을 끄면 `None`, 다음 저장부터 반영)
     pub source: Option<Source>,
     /// 노선 탭 이름(노선 이름 앞 31자) → `_완료` 노선 탭 맨 위 노선 정보 (D101)
     pub info: HashMap<String, RouteInfo>,
+    /// 오늘 영업일의 운행이 모두 끝났다: 오늘 기록도 `_완료`로 넘긴다 (D109)
+    pub day_over: bool,
 }
 
 impl Recorder {
@@ -135,10 +135,10 @@ impl Recorder {
             live: dir.join(live_name(now)),
             records: Vec::new(),
             observed: Vec::new(),
-            completed: HashSet::new(),
             saved: 0,
             source,
             info: HashMap::new(),
+            day_over: false,
         }
     }
 
@@ -170,21 +170,31 @@ impl Recorder {
         self.saved != self.count()
     }
 
-    /// 지난 영업일 기록이 있으면 `_완료` 한 파일을 만들고 새 실시간 파일로 넘어간다 (원본 【6-38】, D092).
+    /// `_완료`로 넘길 영업일: 지난 영업일, 운행이 모두 끝났으면 오늘도 (D109)
+    fn past_days(&self, now: NaiveDateTime) -> BTreeSet<NaiveDate> {
+        let today = business_day_of(now);
+        self.records
+            .iter()
+            .chain(&self.observed)
+            .filter_map(|r| business_day(&r.time))
+            .filter(|d| *d != today || self.day_over)
+            .collect()
+    }
+
+    /// `_완료`로 넘길 기록이 있다.
+    #[must_use]
+    pub fn completable(&self, now: NaiveDateTime) -> bool {
+        !self.past_days(now).is_empty()
+    }
+
+    /// 지난 영업일([`day_over`](Self::day_over)면 오늘도) 기록이 있으면 `_완료` 한 파일을 만들고 새 실시간 파일로 넘어간다 (원본 【6-38】, D092).
     /// `_완료`: 출처, `YYYY-MM-DD 전체데이터(시간순)`, 누락 관찰, 노선 분석 탭(`rules`). 분석이 실패하면 원자료 탭만.
     /// 다 쓴 뒤 실시간 파일을 지운다. 이어서 [`save`](Self::save)를 불러 새 실시간 파일을 만든다.
     ///
     /// # Errors
     /// 실시간 파일이 열려 있어 옮기지 못함, 쓰기·이름 바꾸기 실패. 아무것도 바꾸지 않으므로 다음 저장 때 다시 시도한다 (D047).
     pub fn rollover(&mut self, now: NaiveDateTime, rules: &RouteRules) -> io::Result<Option<Done>> {
-        let today = business_day_of(now);
-        let new: BTreeSet<NaiveDate> = self
-            .records
-            .iter()
-            .chain(&self.observed)
-            .filter_map(|r| business_day(&r.time))
-            .filter(|d| *d != today && !self.completed.contains(d))
-            .collect();
+        let new = self.past_days(now);
         let Some(&last) = new.last() else {
             return Ok(None);
         };
@@ -228,9 +238,7 @@ impl Recorder {
             // shortcut: 지우기 실패는 무시한다(내용은 모두 _완료에 있음). 남은 ~완료전환_ 파일은 사람이 지운다.
             let _ = fs::remove_file(&aside);
         }
-        self.completed.extend(new);
-        let completed = &self.completed;
-        let keep = |r: &Record| business_day(&r.time).is_none_or(|d| !completed.contains(&d));
+        let keep = |r: &Record| business_day(&r.time).is_none_or(|d| !new.contains(&d));
         self.records.retain(keep);
         self.observed.retain(keep);
         self.live = self.dir.join(live_name(now));
