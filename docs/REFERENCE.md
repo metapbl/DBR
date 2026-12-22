@@ -13,11 +13,12 @@
   - 기록 시각은 응답의 dataTm (【3-7】 format_datetm)
 - 노선 색: 간선 #0068B7, 지선 #53B332, 광역 #E60012, 순환 #F2B70A — 서울시 공식 값 아님 (출처: https://librewiki.net/wiki/틀:버스_노선색). 2025년 서울시 색 개편 추진 보도 있음, 확정되면 바꾼다 (D050)
 - 저상 아이콘 글꼴: Noto Sans KR Black, SIL OFL 1.1 (D051)
-- macOS 제약 (2026-12-09 검토, 사용자 Mac에서 아직 확인 안 함 — 계획 3에서 확인)
+- macOS 제약 (2026-12-09 검토, Mac에서 아직 확인 안 함 — 계획 3에서 확인). 직접 빌드한 앱(D110)은 격리 속성이 없어 아래 첫 실행 경고·App Translocation에 걸리지 않는다
   - 서명 없는 앱 첫 실행: macOS 15부터 "우클릭→열기"로 넘기지 못한다. 시스템 설정 → 개인정보 보호 및 보안 → "그래도 열기" (D029 안내 문구 영향)
   - App Translocation: 내려받아 격리 속성이 붙은 서명 없는 앱은 임의의 읽기 전용 경로에서 실행된다 → .app 옆에 파일을 못 쓸 수 있다. /Applications로 옮기면 풀리지만 관리자 권한이 필요할 수 있다 (D028 파일 위치 영향, 결정 필요)
   - 키체인: 서명이 없으면 새 판으로 바꿀 때마다 키체인 접근 허용 창이 뜰 수 있다 (D032, 안내만)
   - 글꼴: SF(`SFNS.ttf`)는 가변 글꼴, 경로는 기억에 기댄 값 (D058, `app.rs` shortcut 주석)
+  - 시험 환경: GitHub 빌드 서버 `macos-26`·`macos-15`(Apple 칩), `macos-26-intel`·`macos-15-intel` (2026-12-22 확인, `macos-14`는 없음). 애플 개발 도구·Rust가 이미 깔려 있어 처음 설치 흐름은 VM에서 본다. VMware의 macOS는 Metal 가속이 없어 화면이 안 뜰 수 있다(기억에 기댄 값, 확인 필요)
   - 문제없음: 창 위치 복원(eframe, D064), 절전 방지(keepawake), Cmd 단축키, `open -R`
 - eframe/egui 0.38.0 (App 트레이트는 `fn ui(&mut self, ui, frame)`, 간단한 창은 `eframe::run_ui_native`). chrono 0.4.45(clock, std). keepawake 0.6.1(`Builder::default().idle(true)…create()`, 놓으면 풀림, Windows `SetThreadExecutionState`라 부른 스레드에 걸림). keyring 4.2.0(`v1`: `Entry::new(서비스, 사용자)`·`get_password`·`set_password`·`delete_credential`, 없으면 `Error::NoEntry`). 나머지 크레이트는 추가할 때 적는다
 - 서울시 API 미등록 키 (2026-12-09 확인): HTTP 401 + JSON `{"error":"Unauthorized","message":"유효하지 않은 서비스키입니다: 등록되지 않은 서비스키","status":401}` (D065)
@@ -51,7 +52,7 @@
 - D026 — 엑셀: 쓰기 rust_xlsxwriter, 읽기 calamine
 - D027 — edition 2024, rust-version·toolchain 1.100, unsafe_code forbid.
 - D028 — 기록·설정 파일 위치는 실행 파일 폴더
-- D029 — 배포: Windows는 exe+licenses zip, macOS는 서명 없는 .app zip+첫 실행 "우클릭→열기" 안내.
+- D029 — 배포: Windows는 exe+licenses zip, macOS는 직접 빌드(D110).
 - D030 — 하루 종일 커지는 자료 구조에 상한을 둔다: 중복 방지 기록
 - D031 — 보안 등급은 기본
 - D032 — 인증키는 OS 보관소
@@ -91,7 +92,7 @@
 
 ## R§5 환경과 도구
 - Windows 11, pwsh 7, rustup·cargo·rustfmt 설치됨. Rust 1.100 (rust-toolchain.toml로 고정, 뼈대 작업)
-- macOS 빌드·확인은 사용자 Mac에서 (D008)
+- macOS 빌드·확인은 GitHub 빌드 서버(26·15)와 사용자 VM(14·15)에서 (D008, D110)
 - 분석 기준 파일(`crates/dbr-core/tests/fixtures/analysis/`, 실제 기록이라 git 제외·이 PC에만 있음): 12-02·05·06 `_완료`는 출발→출발 누락이 있던 차량 6대(1202: 서울74사1602·서울75사2804·서울74사2205, 1205: 서울75사2802·서울70사6525, 1206: 서울75사2982)를 뺀 누락 없는 판이고 `_분석완료`는 그것을 v2.4로 다시 만든 것(`tools/make_analysis_golden.py`, 2026-12-16). 원본은 `missing/`에 두고 누락 행 시험(D093)에 쓴다
 
 ## R§6 계획 2 인계 (화면이 코어를 쓰는 법, 2026-12-09 계획 1 끝, 계획 2 작업 2·3·4 반영)
