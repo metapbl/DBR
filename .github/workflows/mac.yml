@@ -74,11 +74,11 @@ jobs:
           if curl -fsSL "$RAW" | DBR_REF="$GITHUB_SHA" /bin/bash; then
             echo "켜져 있는데 설치됨"; exit 1
           fi
-          pkill -f "$dir/대진여객 운행기록.app/Contents/MacOS/"
+          pkill -f Contents/MacOS/DJ_Bus_Drive_Recorder
           sleep 3
           curl -fsSL "$RAW" | DBR_REF="$GITHUB_SHA" /bin/bash
           sleep 10
-          pgrep -fl "$dir/대진여객 운행기록.app/Contents/MacOS/"
+          pgrep -fl Contents/MacOS/DJ_Bus_Drive_Recorder
           grep -q 기록 "$dir/시험기록.xlsx"
           ls -lA "$dir"
 

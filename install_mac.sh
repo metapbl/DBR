@@ -27,7 +27,8 @@ fail() {
 }
 
 need_closed() {
-    if pgrep -f "${APP}/Contents/MacOS/" >/dev/null; then
+    # 한글이 든 경로로는 켜진 앱을 못 찾아 영문 부분만 쓴다
+    if pgrep -f "Contents/MacOS/${EXE}" >/dev/null; then
         fail "프로그램이 켜져 있습니다. 기록을 중지하고 프로그램을 끈 뒤 같은 줄을 다시 붙여넣으세요."
     fi
 }
