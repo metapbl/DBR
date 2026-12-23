@@ -12,8 +12,6 @@
 4. 모두 끝나면 작업 8: v2.0-beta 태그(`install_mac.sh`의 기본 태그와 같게)·릴리스. README 커밋은 설치 줄이 이때부터 되므로 푸시도 그때 권함
 
 ## 열린 문제
-- 커밋 18f549e의 macOS 26 테스트 하나가 서버 부족으로 못 돎(설치는 통과): `gh run rerun 51250172078 --failed`
-- `vmtest` 브랜치에 D122~D125가 아직 없음: VMware 하루 기록 전에 main을 합침
 - macOS 26 이상 실제 Mac이 없음: VMware 하루 기록(`vmtest` 브랜치, D121)으로 대신하고 배포한다 (계획 3 작업 6, D118). 빌드·실행·키체인은 `gh workflow run mac.yml`로 봄(테스트 6개는 실제 운행기록이 필요해 서버에서 건너뜀)
 - macOS 굵은 글꼴은 보통 굵기로 나옴 (`dbr/src/app.rs > bold_candidates`)
 
