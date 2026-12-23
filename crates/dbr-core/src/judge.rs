@@ -347,22 +347,13 @@ impl Judge {
         route
     }
 
-    /// 기록 중지·프로그램 종료: 열린 바퀴는 도착 누락으로 남기고 바퀴 상태를 비운다.
-    /// 그 위치는 도착이 아니라 끈 때의 위치이므로 정류소 칸에 [`STOPPED_MARK`]를 붙이고, 분석 탭 도착은 채우지 않는다 (D095, D102).
+    /// 기록 중지·프로그램 종료: 도착할 시간이 지난 바퀴만 도착 누락으로 남기고 바퀴 상태를 비운다 (D119).
     /// 다시 시작하면 노선 위치를 처음 받는 것과 같다 (D093, D094).
-    pub fn finish(&mut self) -> Vec<Event> {
-        let mut closed = Vec::new();
-        close_trips(&mut self.trips, &mut closed, |_, _| true);
+    pub fn finish(&mut self, now: NaiveDateTime) -> Vec<Event> {
+        close_trips(&mut self.trips, &mut self.events, |_, t| t.overdue(now));
         self.trips.clear();
         self.watched.clear();
-        for e in &mut closed {
-            if let Event::Observed(r) = e {
-                r.stop.push_str(STOPPED_MARK);
-            }
-        }
-        let mut events = std::mem::take(&mut self.events);
-        events.append(&mut closed);
-        events
+        std::mem::take(&mut self.events)
     }
 
     /// 오늘 영업일의 운행이 모두 끝났는지: 모든 노선이 다음 영업일까지 위치 조회를 멈췄다 (D109).
@@ -561,9 +552,8 @@ impl Judge {
         if in_service(route, now) {
             return;
         }
-        let overdue = |t: &Trip| now >= t.seen + TimeDelta::seconds(t.eta.max(0)) + LATE;
         close_trips(&mut self.trips, &mut self.events, |k, t| {
-            k.0 == route.id && overdue(t)
+            k.0 == route.id && t.overdue(now)
         });
         if self
             .trips
@@ -687,16 +677,20 @@ fn close_trips(
     events.extend(closed.into_iter().map(Event::Observed));
 }
 
-/// 기록 중지·종료로 남긴 도착 누락의 정류소 칸 끝 표시 (D095)
-pub const STOPPED_MARK: &str = " · 기록 중지";
 /// 노선 위치를 처음 받을 때 출발로 남기는 정류소 수 (1번째만)
 const FIRST_LOOK_STOPS: usize = 1;
 /// 정류소가 이만큼 뒤로 가면 종점을 지난 새 바퀴 (1~2개는 GPS 튐)
 const BACK: usize = 3;
-/// 한 바퀴 시간을 아직 모를 때(켠 직후): 남은 예상 시간보다 이만큼 더 안 보였다가 나타나면 새 바퀴
+/// 남은 예상 시간에 더 주는 여유: 이만큼 지나도 도착이 없으면 도착 누락(D099, D119),
+/// 한 바퀴 시간을 아직 모를 때(켠 직후) 이만큼 더 안 보였다가 나타나면 새 바퀴
 const LATE: TimeDelta = TimeDelta::minutes(30);
 
 impl Trip {
+    /// 종점에 도착할 시간(마지막으로 본 뒤 남은 예상 시간+[`LATE`])이 지났는가 (D099, D119)
+    fn overdue(&self, now: NaiveDateTime) -> bool {
+        now >= self.seen + TimeDelta::seconds(self.eta.max(0)) + LATE
+    }
+
     /// `at`에서 다시 본 버스가 새 바퀴인가 (D094). `full`: 노선 한 바퀴 예상 초.
     /// ② 순번이 `BACK`개 이상 뒤로 갔고 남은 예상 시간의 절반 이상 안 보였다 (종점에 다녀올 시간; 짧으면 GPS 튐·우회).
     /// ③ 한 바퀴 시간보다 오래 안 보였다: 다음 바퀴로 순번이 큰 정류소에 나타나려면 종점을 거쳐 한 바퀴 이상 걸린다.

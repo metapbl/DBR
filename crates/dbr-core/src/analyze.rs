@@ -7,7 +7,6 @@ use std::fmt;
 use chrono::{NaiveDate, NaiveDateTime};
 
 use crate::day::business_day_of;
-use crate::judge::STOPPED_MARK;
 use crate::xlsx::{DATA_COLS, Record, RouteInfo};
 
 /// 노선 → (하루 운행 횟수, 교대 회차 0=없음). ini `[route_rules]`와 같은 값. 없는 노선은 불법 판정을 하지 않는다.
@@ -177,6 +176,9 @@ fn fill_missing(
     out
 }
 
+/// 예전 파일이 기록 중지 때 운행 중이던 버스의 정류소 칸 끝에 붙인 표시. 지금은 붙이지 않는다 (D119)
+const STOPPED_MARK: &str = " · 기록 중지";
+
 /// 차량별 시각순 기록에 빠진 행을 넣어 (시각, 기록)으로 (차량 순서는 정하지 않음).
 fn car_rows(
     records: Vec<Record>,
@@ -198,7 +200,7 @@ fn car_rows(
             .push((t, r));
     }
     let mut seen: HashMap<(&str, &str), Vec<(NaiveDateTime, &Record)>> = HashMap::new();
-    // 기록 중지 때 위치는 도착이 아니라 채우지 않는다: `누락 관찰` 탭에만 (D102)
+    // 예전 파일에서 기록 중지 때 위치는 도착이 아니라 채우지 않는다 (D102, D119)
     for o in observed.iter().filter(|o| !o.stop.ends_with(STOPPED_MARK)) {
         if let Ok(t) = parse(&o.time) {
             seen.entry((&o.route, &o.car)).or_default().push((t, o));

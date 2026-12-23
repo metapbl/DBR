@@ -382,9 +382,9 @@ impl Session {
         self.final_save(&mut recorder);
     }
 
-    /// 열린 바퀴를 도착 누락으로 남긴다 (D093).
+    /// 도착할 시간이 지난 바퀴를 도착 누락으로 남긴다 (D119).
     fn finish_trips(&mut self, recorder: &mut Recorder) {
-        let events = self.judge.finish();
+        let events = self.judge.finish((self.clock)());
         keep_records(recorder, &events);
         self.send_events(events);
     }

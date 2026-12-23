@@ -948,7 +948,7 @@ fn open_trip_is_observed_at_service_end() {
     };
     assert_eq!((r.route.as_str(), r.car.as_str()), ("가", "서울1"));
     // 다시 닫지 않는다
-    assert_eq!(rows(&judge.finish()), []);
+    assert_eq!(rows(&judge.finish(at(23, 59))), []);
 }
 
 #[test]
@@ -1009,18 +1009,21 @@ fn service_end_waits_for_arrival_until_eta_plus_30_minutes() {
 }
 
 #[test]
-fn open_trip_is_observed_when_recording_stops() {
-    let server = Server::start();
-    let mut client = server.client();
-    let mut judge = Judge::new(at(14, 0));
-    init(&server, &mut client, &mut judge, &[("R1", "가")]);
-    look_once(&server, &mut client, &mut judge);
-    // 도착이 아니라 끈 때의 위치라는 표시 (D095)
-    assert_eq!(
-        rows(&judge.finish()),
-        [row("13:50", "종점도착 누락", "A (01001) · 기록 중지")]
-    );
-    assert_eq!(rows(&judge.finish()), []);
+fn stop_observes_only_trips_past_eta_plus_30_minutes() {
+    // 13:50에 본 서울0(남은 120분): 15:50+30분 = 16:20 전에 끄면 운행 중이라 누락이 아니다 (D119)
+    for (stop, want) in [
+        (at(13, 51), vec![]),
+        (at(16, 19), vec![]),
+        (at(16, 20), vec![row("13:50", "종점도착 누락", "A (01001)")]),
+    ] {
+        let server = Server::start();
+        let mut client = server.client();
+        let mut judge = Judge::new(at(14, 0));
+        init(&server, &mut client, &mut judge, &[("R1", "가")]);
+        look_once(&server, &mut client, &mut judge);
+        assert_eq!(rows(&judge.finish(stop)), want, "{stop}");
+        assert_eq!(rows(&judge.finish(at(23, 0))), []);
+    }
 }
 
 #[test]

@@ -188,6 +188,8 @@ pub struct App {
     /// OS 보관소에 키가 있다 ([삭제]를 보인다)
     stored: bool,
     key_dialog: Option<KeyDialog>,
+    /// 시작 때 인증키를 읽는 중 (D120)
+    loading_keys: bool,
     /// 보관소 조작 스레드의 결과
     vault: (Sender<Vault>, Receiver<Vault>),
     /// 확인만 있는 안내창 (D046, 원본 경고 팝업)
@@ -313,6 +315,11 @@ impl Confirm {
 
 /// OS 보관소 조작 결과
 enum Vault {
+    /// 시작 때 읽기. 실패하면 키 없이 시작하고 안내한다 (D046)
+    Loaded {
+        keys: Keys,
+        notice: Option<&'static str>,
+    },
     Saved {
         keys: Keys,
         limited: bool,
@@ -336,7 +343,6 @@ impl App {
         config_path: PathBuf,
         config: Config,
         fonts: Option<FontDefinitions>,
-        (keys, notice): (Keys, Option<&'static str>),
         diag: Option<Diag>,
     ) -> Self {
         let ctx = cc.egui_ctx.clone();
@@ -366,7 +372,7 @@ impl App {
         let (tx, updates) = mpsc::channel();
         let repaint = ctx.clone();
         let session = Session::new(
-            Client::new(BASE_URL, &keys.main, &keys.back, TIMEOUT),
+            Client::new(BASE_URL, "", "", TIMEOUT),
             Settings {
                 dir,
                 program: format!("DJ_Bus_Drive_Recorder v{}", env!("CARGO_PKG_VERSION")),
@@ -383,20 +389,7 @@ impl App {
         );
         let (commands, rx) = mpsc::channel();
         let worker = Some(session.spawn(rx));
-        // 키가 없으면 조회하지 않는다: 노선마다 실패 경고만 쌓인다. 키를 넣으면 그때 조회 (D087)
-        if keys.main.is_empty() {
-            log.push(
-                Local::now().time(),
-                "인증키가 없습니다. [설정] → [인증키 입력]에서 등록하세요.",
-            );
-        } else {
-            log.push(
-                Local::now().time(),
-                &format!("{CORP_NAME} 노선목록 조회 중..."),
-            );
-            let _ = commands.send(Command::LoadRoutes(config.selected.clone()));
-        }
-        Self {
+        let app = Self {
             ctx,
             config_path,
             config,
@@ -418,11 +411,12 @@ impl App {
             tick: Instant::now(),
             departs: Vec::new(),
             arrives: Vec::new(),
-            stored: !keys.main.is_empty(),
-            keys,
+            stored: false,
+            keys: Keys::default(),
+            loading_keys: true,
             key_dialog: None,
             vault: mpsc::channel(),
-            notice: notice.map(str::to_owned),
+            notice: None,
             interval_dialog: None,
             schedule_dialog: None,
             rules_dialog: None,
@@ -440,7 +434,19 @@ impl App {
             licenses,
             adding: None,
             diag,
-        }
+        };
+        // 창을 띄운 뒤에 읽는다: macOS는 새 판에 키체인 암호를 묻고 답할 때까지 멈춘다 (D120)
+        app.in_background(|| {
+            let (keys, notice) = keys::load(&keys::Os);
+            Vault::Loaded { keys, notice }
+        });
+        app
+    }
+
+    fn load_routes(&mut self) {
+        self.ready = false;
+        self.note(&format!("{CORP_NAME} 노선목록 조회 중..."));
+        self.send(Command::LoadRoutes(self.config.selected.clone()));
     }
 
     fn send(&self, cmd: Command) {
@@ -630,6 +636,18 @@ impl App {
     fn handle_vault(&mut self) {
         while let Ok(done) = self.vault.1.try_recv() {
             match done {
+                Vault::Loaded { keys, notice } => {
+                    self.loading_keys = false;
+                    self.stored = !keys.main.is_empty();
+                    self.notice = notice.map(str::to_owned);
+                    self.use_keys(keys);
+                    // 키가 없으면 조회하지 않는다: 노선마다 실패 경고만 쌓인다. 키를 넣으면 그때 조회 (D087)
+                    if self.has_key() {
+                        self.load_routes();
+                    } else {
+                        self.note("인증키가 없습니다. [설정] → [인증키 입력]에서 등록하세요.");
+                    }
+                }
                 Vault::Saved {
                     keys,
                     limited,
@@ -647,9 +665,7 @@ impl App {
                     self.note(&format!("인증키 등록 완료 (메인: 설정됨, 보조: {back})"));
                     // 새 키로 노선을 다시 조회 (기록 중이 아닐 때만, 원본 【6-18】)
                     if !self.recording() {
-                        self.ready = false;
-                        self.note(&format!("{CORP_NAME} 노선목록 조회 중..."));
-                        self.send(Command::LoadRoutes(self.config.selected.clone()));
+                        self.load_routes();
                     }
                     if limited {
                         self.note("[경고] 일부 키가 한도초과 상태입니다 (유효)");
@@ -1250,7 +1266,10 @@ impl App {
     }
 
     fn settings_menu(&mut self, ui: &mut Ui) {
-        if ui.button(MENU_SETTINGS[0]).clicked() {
+        if ui
+            .add_enabled(!self.loading_keys, egui::Button::new(MENU_SETTINGS[0]))
+            .clicked()
+        {
             // 기록 중에는 [삭제]를 숨긴다 (기록하던 키를 없애지 않으려고)
             let can_delete = self.stored && !self.recording();
             self.key_dialog = Some(KeyDialog::new(&self.keys, can_delete));
@@ -1598,10 +1617,14 @@ fn log_max_height(ui: &Ui) -> f32 {
 /// 로그 줄. 다른 화면과 같은 글꼴, 마지막 줄이 창 아래 가장자리에 붙지 않게 아래 여백 (D091).
 fn log_lines(ui: &mut Ui, lines: &[&str]) {
     let row = ui.text_style_height(&TextStyle::Small);
+    // 온전한 줄만 들어가는 높이: 맨 아래에 맞추면 남는 높이만큼 첫 줄이 잘려 보인다
+    let gap = ui.spacing().item_spacing.y;
+    let height = ui.available_height() - LOG_BOTTOM;
+    let height = ((height + gap) / (row + gap)).floor() * (row + gap) - gap;
     ScrollArea::vertical()
         .auto_shrink(false)
         .min_scrolled_height(log_rows_height(ui, LOG_MIN_LINES))
-        .max_height(ui.available_height() - LOG_BOTTOM)
+        .max_height(height)
         .stick_to_bottom(true)
         .show_rows(ui, row, lines.len(), |ui, range| {
             for line in &lines[range] {
@@ -1632,6 +1655,23 @@ fn records_panel(ui: &mut Ui, wanted: &mut f32, add: impl FnOnce(&mut Ui)) -> f3
         *wanted = shown;
     }
     shown
+}
+
+/// 시작 때 인증키를 읽는 동안 지도 자리 (D120)
+fn loading_keys_card(ui: &mut Ui) {
+    ui.add_space(ui.available_height() * 0.25);
+    ui.vertical_centered(|ui| {
+        ui.label(
+            RichText::new("인증키를 불러오는 중입니다")
+                .heading()
+                .strong(),
+        );
+        if cfg!(target_os = "macos") {
+            ui.add_space(6.0);
+            ui.label("암호를 묻는 창이 뜨면 Mac 로그인 암호를 넣고 [항상 허용]을 누르세요.");
+            ui.label("새 판을 설치한 뒤 처음 켤 때 저장해 둔 인증키를 쓰려고 묻습니다.");
+        }
+    });
 }
 
 /// 인증키가 없을 때 지도 자리 (D087). [인증키 입력]을 누르면 true
@@ -1748,6 +1788,10 @@ impl eframe::App for App {
                 .request_repaint_after(Duration::from_secs(1).saturating_sub(self.tick.elapsed()));
         }
         CentralPanel::default().show(ui, |ui| {
+            if self.loading_keys {
+                loading_keys_card(ui);
+                return;
+            }
             if !self.has_key() {
                 if no_key_card(ui) {
                     self.key_dialog = Some(KeyDialog::new(&self.keys, false));
@@ -2261,6 +2305,46 @@ mod tests {
             dragged < start - 100.0,
             "끌기가 먹지 않음: {start} → {dragged}"
         );
+    }
+
+    #[test]
+    fn app_log_first_line_is_not_cut() {
+        // 패널 높이가 줄 높이의 배수가 아니어도 첫 줄이 잘려 보이지 않는다
+        let ctx = egui::Context::default();
+        let lines = ["한 줄"; 30];
+        for h in 100_u8..130 {
+            let mut shapes = Vec::new();
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    Panel::bottom(egui::Id::unique(h))
+                        .exact_size(f32::from(h))
+                        .show(ui, |ui| log_lines(ui, &lines));
+                });
+                out.textures_delta.clear();
+                shapes = out.shapes;
+            }
+            let mut seen = 0;
+            for s in &shapes {
+                if let egui::Shape::Text(t) = &s.shape {
+                    let (text, clip) = (t.visual_bounding_rect(), s.clip_rect);
+                    if text.bottom() > clip.top() && text.top() < clip.bottom() {
+                        seen += 1;
+                        assert!(
+                            text.top() + 0.5 >= clip.top(),
+                            "높이 {h}: 글자 {text} 칸 {clip}"
+                        );
+                    }
+                }
+            }
+            assert!(seen >= 3, "높이 {h}: {seen}줄");
+        }
     }
 
     #[test]
