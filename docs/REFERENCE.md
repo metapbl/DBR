@@ -10,6 +10,7 @@
 ## R§2 외부 사양과 제약
 - 서울시 버스 API (ws.bus.go.kr): 활용가이드 `docs/서울특별시_버스위치정보조회_서비스_활용가이드_20230530.docx` 외 docs/의 docx·xlsx. 원본 URL 상수는 【2-5】
   - POS1 getBusPosByRtid, POS2 getBusPosByRouteSt, SLST getStaionByRoute, RINF getRouteInfo, SRCH getBusRouteList
+  - 하루 한도는 서비스가 아니라 호출 명령(상세기능)마다 따로 적용된다 (2026-12-23 사용자 확인). 개발계정 1,000회. 갱신마다 노선 하나에 POS1·POS2·SLST를 1번씩 부르므로 04시~다음 날 02시(22시간, 사용자 기준) 25초 주기면 명령마다 노선당 3,168회. 1,000회 한도면 노선 1개만 80초 주기로 안내한다(990회, 사용자 결정)
   - 기록 시각은 응답의 dataTm (【3-7】 format_datetm)
 - 노선 색: 간선 #0068B7, 지선 #53B332, 광역 #E60012, 순환 #F2B70A — 서울시 공식 값 아님 (출처: https://librewiki.net/wiki/틀:버스_노선색). 2025년 서울시 색 개편 추진 보도 있음, 확정되면 바꾼다 (D050)
 - 저상 아이콘 글꼴: Noto Sans KR Black, SIL OFL 1.1 (D051)

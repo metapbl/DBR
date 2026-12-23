@@ -44,6 +44,7 @@
 - `docs/PROGRESS.md` — 상태와 다음 단계 (세션 시작 때 머리가 들어온다)
 - `docs/REFERENCE.md` — 근거·외부 사양·함정 기록. 필요한 절만 검색
 - `docs/plans/` — 작업 계획(체크박스)
+- `docs/JUDGMENT.md` — 사용자용 불법 판정 기준(README에서 연결). 판정을 바꾸면 `_완료`의 `판정 기준` 탭과 함께 고친다
 - `docs/discovery/` — DECISIONS로 결정 확인, QA_LOG는 검색만
 
 ## 작업 기록
