@@ -12,7 +12,7 @@
 
 set -u
 
-REF="${DBR_REF:-v2.0-beta}"
+REF="${DBR_REF:-vmtest}"
 DEST="${HOME}/대진여객 운행기록"
 APP="${DEST}/대진여객 운행기록.app"
 EXE="DJ_Bus_Drive_Recorder"
@@ -71,7 +71,7 @@ make_app() {
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>${version}</string>
     <key>CFBundleVersion</key><string>${version}</string>
-    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>
@@ -105,7 +105,7 @@ main() {
     [ "$(id -u)" -ne 0 ] || fail "sudo 없이 실행하세요."
     local os
     os="$(sw_vers -productVersion)"
-    [ "${os%%.*}" -ge 14 ] || fail "macOS 14 이상이 필요합니다. 지금은 ${os}입니다."
+    [ "${os%%.*}" -ge 13 ] || fail "macOS 13 이상이 필요합니다. 지금은 ${os}입니다."
     need_closed
     developer_tools
 
