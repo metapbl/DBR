@@ -313,6 +313,18 @@ impl Confirm {
     }
 }
 
+/// 시작 전에만 뜻이 있는 창을 닫는다. 띄워 둔 사이 예약 시각에 기록이 시작된 뒤 답하면
+/// 중지 예약을 풀거나 기록 중인 표를 지운다 (D127).
+fn close_start_dialogs(confirm: &mut Option<Confirm>, schedule: &mut Option<ScheduleDialog>) {
+    confirm.take_if(|c| {
+        matches!(
+            c,
+            Confirm::CancelSchedule | Confirm::PreviousRecords | Confirm::ScheduleOver(_)
+        )
+    });
+    schedule.take_if(|d| d.start());
+}
+
 /// OS 보관소 조작 결과
 enum Vault {
     /// 시작 때 읽기. 실패하면 키 없이 시작하고 안내한다 (D046)
@@ -542,12 +554,7 @@ impl App {
                         self.arrives.push(row);
                     }
                 }
-                Update::Started { path, .. } => {
-                    self.live = Some(path);
-                    self.refreshed = None;
-                    self.tick = Instant::now();
-                    self.keep_awake();
-                }
+                Update::Started { path, .. } => self.started(path),
                 Update::Stopped => {
                     self.live = None;
                     self.stop_at = None;
@@ -598,6 +605,15 @@ impl App {
                 | Update::KeysChecked { .. } => {}
             }
         }
+    }
+
+    /// 기록이 시작됨 ([기록 시작], 예약, 자동 시작)
+    fn started(&mut self, path: PathBuf) {
+        self.live = Some(path);
+        self.refreshed = None;
+        self.tick = Instant::now();
+        self.keep_awake();
+        close_start_dialogs(&mut self.confirm, &mut self.schedule_dialog);
     }
 
     /// 인증키 확인 결과 (원본 `_on_verified`). 통과하면 보관소에 쓰는 스레드를 띄운다.
@@ -2178,6 +2194,30 @@ mod tests {
         }
         // F11에서 더한 것: 시스템 기본 테마, 단축키 목록
         assert!(themes.contains(&"시스템 기본") && MENU_HELP.contains(&"단축키"));
+    }
+
+    #[test]
+    fn app_start_closes_dialogs_asked_before_it() {
+        let now = Local::now().naive_local();
+        for (asked, closes) in [
+            (Confirm::CancelSchedule, true),
+            (Confirm::PreviousRecords, true),
+            (Confirm::ScheduleOver((now, None)), true),
+            (Confirm::StopScheduled, false),
+            (Confirm::Stop, false),
+            (Confirm::Quit, false),
+        ] {
+            let title = asked.text().0;
+            let mut confirm = Some(asked);
+            close_start_dialogs(&mut confirm, &mut None);
+            assert_eq!(confirm.is_none(), closes, "{title}");
+        }
+        // 예약 창: 시작 예약만 닫고 중지 예약은 둔다
+        for start in [true, false] {
+            let mut schedule = Some(ScheduleDialog::new(start, now));
+            close_start_dialogs(&mut None, &mut schedule);
+            assert_eq!(schedule.is_none(), start);
+        }
     }
 
     #[test]
