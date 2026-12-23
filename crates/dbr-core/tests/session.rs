@@ -323,6 +323,33 @@ fn scheduled_stop_saves_then_stops() {
 }
 
 #[test]
+fn scheduled_start_and_stop_record_only_between() {
+    // 시작 예약과 함께 정한 중지 시각까지만 기록한다 (D122)
+    let server = Server::start();
+    one_route(&server, false);
+    let mut rig = Rig::new(&server, "sched_span");
+    rig.session
+        .command(Command::LoadRoutes(vec![("R1".into(), "가".into())]));
+    rig.session
+        .command(Command::ScheduleStart(Some(at(10, 30))));
+    rig.session.command(Command::ScheduleStop(Some(at(11, 0))));
+    rig.take();
+    let mut seen = Vec::new();
+    for t in [at(10, 29), at(10, 30), at(10, 59), at(11, 0), at(11, 30)] {
+        rig.set(t);
+        rig.session.poll();
+        for u in rig.take() {
+            if matches!(u, Update::Started { .. }) {
+                seen.push((t, "시작"));
+            } else if matches!(u, Update::Stopped) {
+                seen.push((t, "중지"));
+            }
+        }
+    }
+    assert_eq!(seen, [(at(10, 30), "시작"), (at(11, 0), "중지")]);
+}
+
+#[test]
 fn stop_saves_records_that_failed_to_save() {
     let server = Server::start();
     one_route(&server, true);

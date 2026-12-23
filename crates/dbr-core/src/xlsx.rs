@@ -17,7 +17,7 @@ use rust_xlsxwriter::{
 use zip::ZipArchive;
 use zip::result::ZipError;
 
-use crate::analyze::{Analysis, Cell, Form, NO_END, NO_START, RouteSheet, Span, Trip};
+use crate::analyze::{Analysis, Cell, Form, NO_END, NO_START, Part, RouteSheet, Shift, Span, Trip};
 
 /// 분석에 쓰는 원본 열 (A~E). 첫 행이 이 머리글로 시작하는 시트만 데이터로 읽는다.
 pub const DATA_COLS: [&str; 5] = [
@@ -59,6 +59,9 @@ const OBSERVED_COLS: [&str; 5] = [
 
 /// "출처 및 수집방법" 시트 이름 (원본 `_SRC_SHEET_NAME`).
 pub const SOURCE_SHEET: &str = "출처 및 수집방법";
+
+/// 판정 기준 시트 이름 (D124)
+pub const CRITERIA_SHEET: &str = "판정 기준";
 
 /// 출처 시트에 넣는 값 (원본 【6-40】 `_write_source_sheet`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -420,16 +423,6 @@ fn write_trip_sheets(
     analysis: &Analysis,
 ) -> Result<(), rust_xlsxwriter::XlsxError> {
     const WEEK: [&str; 7] = ["월", "화", "수", "목", "금", "토", "일"];
-    const NAMES: [&str; 8] = [
-        "차량번호",
-        "출발시각",
-        "첫 정류소",
-        "도착시각",
-        "마지막 정류소",
-        "운행(분)",
-        "휴식(분)",
-        "불법",
-    ];
     let (first_day, last_day) = analysis.days;
     let day = |d: NaiveDate| {
         format!(
@@ -445,14 +438,6 @@ fn write_trip_sheets(
     let center = Format::new()
         .set_align(FormatAlign::Center)
         .set_align(FormatAlign::VerticalCenter);
-    let header = center
-        .clone()
-        .set_bold()
-        .set_pattern(FormatPattern::Solid)
-        .set_background_color(HEADER_FILL)
-        .set_border(FormatBorder::Thin)
-        .set_border_top(FormatBorder::Medium)
-        .set_border_bottom(FormatBorder::Medium);
     // 정류소 열 폭: 모든 노선 탭의 첫·마지막 정류소 중 가장 긴 것 (탭마다 같은 폭)
     let stop_w = analysis
         .sheets
@@ -471,7 +456,10 @@ fn write_trip_sheets(
         ws.set_name(&sheet.name)?;
         let trips = sheet.trips();
         let last = TRIP_TOP + u32::try_from(trips.len()).unwrap_or(u32::MAX - TRIP_TOP) - 1;
-        let width = if sheet.judge { 7 } else { 6 };
+        // 바퀴 열의 끝. 그 오른쪽은 근무별 근로기준법 판정 (D124)
+        let width = if sheet.judge { 8 } else { 7 };
+        let shifts = sheet.shifts();
+        let full = if shifts.is_empty() { width } else { 11 };
         let big = center
             .clone()
             .set_bold()
@@ -479,21 +467,17 @@ fn write_trip_sheets(
             .set_pattern(FormatPattern::Solid)
             .set_background_color(HEADER_FILL)
             .set_border(FormatBorder::Medium);
-        ws.merge_range(0, 0, 0, width, &title, &big)?;
+        ws.merge_range(0, 0, 0, full, &title, &big)?;
         ws.set_row_height(0, 24)?;
         // 엑셀 행 번호(1부터): 첫 바퀴·마지막 바퀴
         write_trip_banner(ws, sheet, TRIP_TOP + 1, last + 1)?;
-        for (c, h) in (0u16..=width).zip(NAMES) {
-            let mut f = header.clone();
-            if c == 0 {
-                f = f.set_border_left(FormatBorder::Medium);
-            }
-            if c == width {
-                f = f.set_border_right(FormatBorder::Medium);
-            }
-            ws.write_string_with_format(TRIP_TOP - 1, c, h, &f)?;
-        }
-        write_trip_rows(ws, &trips, first_day.and_time(NaiveTime::MIN), width)?;
+        write_trip_header(ws, width, !shifts.is_empty())?;
+        let pm: Vec<bool> = shifts
+            .iter()
+            .flat_map(|s| std::iter::repeat_n(s.part == Some(Part::Pm), s.trips))
+            .collect();
+        write_trip_rows(ws, &trips, &pm, first_day.and_time(NaiveTime::MIN), width)?;
+        write_shifts(ws, &shifts)?;
         if sheet.judge {
             let illegal = Format::new()
                 .set_pattern(FormatPattern::Solid)
@@ -502,24 +486,101 @@ fn write_trip_sheets(
                 .set_bold();
             ws.add_conditional_format(
                 TRIP_TOP,
-                5,
+                6,
                 last,
-                7,
+                8,
                 &ConditionalFormatFormula::new()
-                    .set_rule(Formula::new(format!(r#"$H{}="불법""#, TRIP_TOP + 1)))
+                    .set_rule(Formula::new(format!(r#"$I{}="불법""#, TRIP_TOP + 1)))
                     .set_stop_if_true(true)
                     .set_format(illegal),
             )?;
         }
         // 누락 근처 수식에 초록 삼각형이 뜨지 않게
-        ws.ignore_error_range(TRIP_TOP, 5, last, width, IgnoreError::FormulaDiffers)?;
-        // 출발·도착시각 14: `도착 API 누락`이 잘리지 않는 폭. 휴식 열 11: 위 `평균운행시간` 제목, 불법 열이 없으면 13: `바퀴 수 미달`
-        let rest_w = if sheet.judge { 11.0 } else { 13.0 };
-        let widths = [16.0, 14.0, stop_w, 14.0, stop_w, 9.0, rest_w, 10.0];
-        for (c, w) in (0u16..).zip(widths) {
+        ws.ignore_error_range(TRIP_TOP, 6, last, full, IgnoreError::FormulaDiffers)?;
+        // 시각 15: `도착 API 누락`이 들어가는 폭. 운행·휴식·판정은 모두 12
+        for c in 0..=full {
+            let w = match c {
+                0 => 16.0,
+                1 => 8.0,
+                3 | 5 => stop_w,
+                2 | 4 => 15.0,
+                _ => 12.0,
+            };
             set_width(ws, c, w)?;
         }
         ws.set_freeze_panes(TRIP_TOP, 0)?;
+    }
+    Ok(())
+}
+
+/// 바퀴 탭 머리글(5행)과 그 위 판정 법 이름(4행). `width`: 바퀴 열의 끝, `labor`: 근무별 근로기준법 열이 있다
+fn write_trip_header(
+    ws: &mut rust_xlsxwriter::Worksheet,
+    width: u16,
+    labor: bool,
+) -> Result<(), rust_xlsxwriter::XlsxError> {
+    const NAMES: [&str; 9] = [
+        "차량번호",
+        "근무",
+        "출발시각",
+        "첫 정류소",
+        "도착시각",
+        "마지막 정류소",
+        "운행(분)",
+        "휴식(분)",
+        "정상/불법",
+    ];
+    const SHIFT_NAMES: [&str; 3] = ["총 운행(분)", "총 휴식(분)", "정상/불법"];
+    let header = Format::new()
+        .set_align(FormatAlign::Center)
+        .set_align(FormatAlign::VerticalCenter)
+        .set_bold()
+        .set_pattern(FormatPattern::Solid)
+        .set_background_color(HEADER_FILL)
+        .set_border(FormatBorder::Thin)
+        .set_border_top(FormatBorder::Medium)
+        .set_border_bottom(FormatBorder::Medium);
+    let group = header
+        .clone()
+        .set_border(FormatBorder::Medium)
+        .set_border_bottom(FormatBorder::Thin);
+    let (top, row) = (TRIP_TOP - 2, TRIP_TOP - 1);
+    if width == 8 {
+        ws.merge_range(top, 6, top, 8, "여객자동차운수사업법 (바퀴마다)", &group)?;
+        let mut note =
+            "필요한 휴식 — 여객자동차운수사업법: 운행 2시간 미만 10분, 2시간 이상 15분, 4시간 이상 30분"
+                .to_owned();
+        if labor {
+            note.push_str(" / 근로기준법: 총 운행 4시간 이상 30분, 8시간 이상 60분");
+        }
+        let small = Format::new()
+            .set_font_size(9)
+            .set_font_color(0x59_59_59)
+            .set_align(FormatAlign::Center)
+            .set_align(FormatAlign::VerticalCenter)
+            .set_shrink();
+        ws.merge_range(top, 0, top, 5, &note, &small)?;
+    }
+    let shift_names: &[&str] = if labor {
+        ws.merge_range(top, 9, top, 11, "근로기준법 (근무마다)", &group)?;
+        &SHIFT_NAMES
+    } else {
+        &[]
+    };
+    for (names, first, last) in [
+        (&NAMES[..=usize::from(width)], 0, width),
+        (shift_names, 9, 11),
+    ] {
+        for (c, h) in (first..).zip(names) {
+            let mut f = header.clone();
+            if c == first {
+                f = f.set_border_left(FormatBorder::Medium);
+            }
+            if c == last {
+                f = f.set_border_right(FormatBorder::Medium);
+            }
+            ws.write_string_with_format(row, c, *h, &f)?;
+        }
     }
     Ok(())
 }
@@ -528,6 +589,7 @@ fn write_trip_sheets(
 fn write_trip_rows(
     ws: &mut rust_xlsxwriter::Worksheet,
     trips: &[Trip<'_>],
+    pm: &[bool],
     base: NaiveDateTime,
     width: u16,
 ) -> Result<(), rust_xlsxwriter::XlsxError> {
@@ -535,7 +597,6 @@ fn write_trip_rows(
         .set_align(FormatAlign::Center)
         .set_align(FormatAlign::VerticalCenter);
     let time_fmt = center.clone().set_num_format("[hh]:mm:ss");
-    let left = Format::new().set_align(FormatAlign::VerticalCenter);
     let mut row = TRIP_TOP;
     for (k, car) in trips
         .chunk_by(|a, b| a.start.car == b.start.car)
@@ -543,9 +604,8 @@ fn write_trip_rows(
     {
         let top = row;
         let bottom = top + u32::try_from(car.len()).unwrap_or(1) - 1;
-        // 교대 뒤(오후) 바퀴인지
-        let mut pm = false;
         for t in car {
+            let pm = pm.get((row - TRIP_TOP) as usize) == Some(&true);
             // 선 기준: 칸은 가는 선, 표 바깥과 차 묶음 경계는 굵은 선 (D106)
             let edge = |f: &Format, c: u16| {
                 let mut f = f.clone().set_border(FormatBorder::Thin);
@@ -560,7 +620,7 @@ fn write_trip_rows(
                 if row == bottom {
                     f = f.set_border_bottom(FormatBorder::Medium);
                 }
-                if c == 1 {
+                if c == 2 {
                     f = f.set_border_left(FormatBorder::Medium);
                 }
                 if c == width {
@@ -568,7 +628,7 @@ fn write_trip_rows(
                 }
                 f
             };
-            for (c, rec, missing) in [(1, t.start, NO_START), (3, t.end, NO_END)] {
+            for (c, rec, missing) in [(2, t.start, NO_START), (4, t.end, NO_END)] {
                 match NaiveDateTime::parse_from_str(&rec.time, "%Y-%m-%d %H:%M:%S") {
                     #[expect(clippy::cast_precision_loss, reason = "몇 날의 초, f64에 정확히 든다")]
                     Ok(at) => ws.write_number_with_format(
@@ -579,14 +639,14 @@ fn write_trip_rows(
                     )?,
                     Err(_) => ws.write_string_with_format(row, c, missing, &edge(&center, c))?,
                 };
-                ws.write_string_with_format(row, c + 1, &rec.stop, &edge(&left, c + 1))?;
+                ws.write_string_with_format(row, c + 1, &rec.stop, &edge(&center, c + 1))?;
             }
             // 교대·운행 끝·바퀴 수 미달은 판정이 없으니 휴식·불법 칸을 합쳐 적는다 (D106)
-            let joined = width == 7 && matches!(t.rest, Span::Shift | Span::End | Span::Short);
-            for (c, cell) in (5u16..=width).zip(trip_cells(t, row + 1)) {
-                if joined && c >= 6 {
+            let joined = width == 8 && matches!(t.rest, Span::Shift | Span::End | Span::Short);
+            for (c, cell) in (6u16..=width).zip(trip_cells(t, row + 1)) {
+                if joined && c >= 7 {
                     if let Cell::Text(x) = cell {
-                        ws.merge_range(row, 6, row, 7, &x, &edge(&center, 7))?;
+                        ws.merge_range(row, 7, row, 8, &x, &edge(&center, 8))?;
                     }
                     continue;
                 }
@@ -600,7 +660,6 @@ fn write_trip_rows(
                 };
             }
             row += 1;
-            pm |= t.rest == Span::Shift;
         }
         // 차량번호: 그 차 바퀴 행 병합, 아래 줄에 바퀴 수
         let car_fmt = center
@@ -610,6 +669,14 @@ fn write_trip_rows(
             .set_background_color(CAR_FILLS[k % 2])
             .set_border(FormatBorder::Medium);
         let name = &car[0].start.car;
+        if pm.is_empty() {
+            // 교대 회차가 없는 노선은 근무 칸이 빈다
+            let blank = Format::new().set_border(FormatBorder::Medium);
+            ws.write_blank(top, 1, &blank)?;
+            if bottom > top {
+                ws.merge_range(top, 1, bottom, 1, "", &blank)?;
+            }
+        }
         if bottom > top {
             ws.merge_range(top, 0, bottom, 0, name, &car_fmt)?;
         }
@@ -622,6 +689,87 @@ fn write_trip_rows(
             &[(&bold, name.as_str()), (&small, "\n"), (&small, &count)],
             &car_fmt,
         )?;
+    }
+    Ok(())
+}
+
+/// 근무별 칸: B 근무(오전·오후)와 J~L 근로기준법 총 운행·총 휴식·판정을 그 근무 바퀴 행에 합쳐 적는다 (D124).
+/// 근무를 가릴 수 없거나 시각이 빠졌으면 빈칸 (D125).
+fn write_shifts(
+    ws: &mut rust_xlsxwriter::Worksheet,
+    shifts: &[Shift],
+) -> Result<(), rust_xlsxwriter::XlsxError> {
+    let illegal = Format::new()
+        .set_pattern(FormatPattern::Solid)
+        .set_background_color(ILLEGAL)
+        .set_font_color(0xFF_FF_FF)
+        .set_bold();
+    let mut top = TRIP_TOP;
+    for s in shifts {
+        let bottom = top + row_num(s.trips)? - 1;
+        let mut f = Format::new()
+            .set_align(FormatAlign::Center)
+            .set_align(FormatAlign::VerticalCenter)
+            .set_border(FormatBorder::Thin)
+            .set_border_top(FormatBorder::Medium)
+            .set_border_bottom(FormatBorder::Medium);
+        if s.part == Some(Part::Pm) {
+            f = f
+                .set_pattern(FormatPattern::Solid)
+                .set_background_color(PM_FILL);
+        }
+        // 엑셀 행 번호(1부터): 근무의 첫·끝 바퀴
+        let (r1, rn) = (top + 1, bottom + 1);
+        let part = match s.part {
+            Some(Part::Am) => Cell::Text("오전".into()),
+            Some(Part::Pm) => Cell::Text("오후".into()),
+            None => Cell::Empty,
+        };
+        let work = if s.work.is_some() {
+            // 초로 모두 더한 뒤 분으로 내린다: 바퀴마다 내린 값의 합보다 몇 분 많을 수 있다
+            let rest = if s.trips == 1 {
+                "0".into()
+            } else {
+                let (next, prev) = (r1 + 1, rn - 1);
+                format!("INT(ROUND((SUM(C{next}:C{rn})-SUM(E{r1}:E{prev}))*86400,0)/60)")
+            };
+            [
+                format!("INT(ROUND((SUM(E{r1}:E{rn})-SUM(C{r1}:C{rn}))*86400,0)/60)"),
+                rest,
+                format!(
+                    r#"IF(OR(AND(J{r1}>=480, K{r1}<60), AND(J{r1}>=240, K{r1}<30)), "불법", "정상")"#
+                ),
+            ]
+            .map(Cell::Formula)
+        } else {
+            [Cell::Empty, Cell::Empty, Cell::Empty]
+        };
+        for (c, cell) in [1, 9, 10, 11]
+            .into_iter()
+            .zip([part].into_iter().chain(work))
+        {
+            let mut f = f.clone();
+            if c == 9 {
+                f = f.set_border_left(FormatBorder::Medium);
+            }
+            if c == 11 {
+                f = f.set_border_right(FormatBorder::Medium);
+            }
+            if bottom > top {
+                ws.merge_range(top, c, bottom, c, "", &f)?;
+            }
+            match cell {
+                Cell::Formula(x) => ws.write_formula_with_format(top, c, Formula::new(x), &f)?,
+                Cell::Text(x) => ws.write_string_with_format(top, c, &x, &f)?,
+                Cell::Empty => ws.write_blank(top, c, &f)?,
+            };
+        }
+        let rule = Formula::new(format!(r#"$L${r1}="불법""#));
+        let red = ConditionalFormatFormula::new()
+            .set_rule(rule)
+            .set_format(illegal.clone());
+        ws.add_conditional_format(top, 9, bottom, 11, &red)?;
+        top = bottom + 1;
     }
     Ok(())
 }
@@ -640,14 +788,14 @@ fn trip_cells(t: &Trip<'_>, r: u32) -> [Cell; 3] {
         (None, _) => Cell::Empty,
         (Some(_), _) if t.rest == Span::Unknown => Cell::Text("판정 불가".into()),
         (Some(_), Span::Minutes(_)) => Cell::Formula(format!(
-            r#"IF(OR(AND(F{r}<120, G{r}<10), AND(F{r}>=120, F{r}<240, G{r}<15), AND(F{r}>=240, G{r}<30)), "불법", "정상")"#
+            r#"IF(OR(AND(G{r}<120, H{r}<10), AND(G{r}>=120, G{r}<240, H{r}<15), AND(G{r}>=240, H{r}<30)), "불법", "정상")"#
         )),
         // 앞 운행시간을 모르면 10분 미만만 불법 확정 (D093③)
-        (Some(_), _) => Cell::Formula(format!(r#"IF(G{r}<10, "불법", "판정 불가")"#)),
+        (Some(_), _) => Cell::Formula(format!(r#"IF(H{r}<10, "불법", "판정 불가")"#)),
     };
     [
-        span(t.run, format!("B{r}"), format!("D{r}")),
-        span(t.rest, format!("D{r}"), format!("B{}", r + 1)),
+        span(t.run, format!("C{r}"), format!("E{r}")),
+        span(t.rest, format!("E{r}"), format!("C{}", r + 1)),
         verdict,
     ]
 }
@@ -668,7 +816,8 @@ const CAR_FILLS: [u32; 2] = [WORK_FILL, 0xBD_D7_EE];
 const PM_FILL: u32 = FIRST_FILL;
 
 /// 바퀴 탭 2~3행 노선 정보 (D103): 위 이름표·아래 값, 열마다 굵은 테두리. A2:A3 노선 이름·B2:B3 종류(노선 색 바탕),
-/// C 기점·D 노선 길이·E 종점·F 정류소 수·G 평균운행시간·H 불법 횟수(0 녹색·1회 이상 빨강). 정보가 없으면(그날 체크를 푼 노선) 값 칸은 빈 칸.
+/// C 정류소 수·D 기점·E 노선 길이·F 종점·G 1회 평균 운행시간·H~I 여객자동차운수사업법 불법 횟수(0 녹색·1회 이상 빨강),
+/// J 1일 평균 운행시간(근무마다 총 운행의 평균)·K~L 근로기준법 불법 건수 (D124). 정보가 없으면(그날 체크를 푼 노선) 값 칸은 빈 칸.
 /// `r1`·`rn`: 첫·마지막 바퀴의 엑셀 행 번호.
 fn write_trip_banner(
     ws: &mut rust_xlsxwriter::Worksheet,
@@ -697,6 +846,8 @@ fn write_trip_banner(
         .set_background_color(WORK_FILL)
         .set_align(FormatAlign::Center)
         .set_align(FormatAlign::VerticalCenter)
+        // `1회 평균 운행시간`은 열 폭보다 조금 길어 글자를 줄여 맞춘다
+        .set_shrink()
         .set_border_top(medium)
         .set_border_bottom(FormatBorder::Thin)
         .set_border_left(medium)
@@ -724,41 +875,54 @@ fn write_trip_banner(
         format!("{}개", info.stops)
     };
     for (c, name, v) in [
-        (2, "기점", &info.first),
-        (3, "노선 길이", &length),
-        (4, "종점", &info.last),
-        (5, "정류소", &stops),
+        (2, "정류소", &stops),
+        (3, "기점", &info.first),
+        (4, "노선 길이", &length),
+        (5, "종점", &info.last),
     ] {
         ws.write_string_with_format(1, c, name, &label)?;
         ws.write_string_with_format(2, c, v, &value)?;
     }
-    ws.write_string_with_format(1, 6, "평균운행시간", &label)?;
-    ws.write_formula_with_format(
-        2,
-        6,
-        Formula::new(format!(r#"IFERROR(ROUND(AVERAGE(F{r1}:F{rn}), 0), "")"#)),
-        &value.clone().set_num_format(r#"0"분""#),
-    )?;
+    let average = |c: &str| {
+        Formula::new(format!(
+            r#"IFERROR(ROUND(AVERAGE({c}{r1}:{c}{rn}), 0), "")"#
+        ))
+    };
+    let minutes = value.clone().set_num_format(r#"0"분""#);
+    if !sheet.judge {
+        // 판정 칸이 없으면 휴식 열까지 합쳐 빈칸을 남기지 않는다
+        ws.merge_range(1, 6, 1, 7, "", &label)?;
+        ws.merge_range(2, 6, 2, 7, "", &minutes)?;
+    }
+    ws.write_string_with_format(1, 6, "1회 평균 운행시간", &label)?;
+    ws.write_formula_with_format(2, 6, average("G"), &minutes)?;
+    let count = |unit: &str| {
+        value
+            .clone()
+            .set_num_format(format!(r#"0"{unit}""#))
+            .set_font_color(0x1E_7B_34)
+    };
+    let red = |rule: &str| {
+        ConditionalFormatFormula::new()
+            .set_rule(rule)
+            .set_format(Format::new().set_font_color(ILLEGAL))
+    };
     if sheet.judge {
-        ws.write_string_with_format(1, 7, "불법", &label)?;
-        ws.write_formula_with_format(
-            2,
-            7,
-            Formula::new(format!(r#"COUNTIF(H{r1}:H{rn}, "불법")"#)),
-            &value
-                .clone()
-                .set_num_format(r#"0"회""#)
-                .set_font_color(0x1E_7B_34),
-        )?;
-        ws.add_conditional_format(
-            2,
-            7,
-            2,
-            7,
-            &ConditionalFormatFormula::new()
-                .set_rule("$H$3>0")
-                .set_format(Format::new().set_font_color(ILLEGAL)),
-        )?;
+        ws.merge_range(1, 7, 1, 8, "여객자동차운수사업법 상 불법", &label)?;
+        ws.merge_range(2, 7, 2, 8, "", &count("회"))?;
+        let n = Formula::new(format!(r#"COUNTIF(I{r1}:I{rn}, "불법")"#));
+        ws.write_formula_with_format(2, 7, n, &count("회"))?;
+        ws.add_conditional_format(2, 7, 2, 8, &red("$H$3>0"))?;
+    }
+    if !sheet.shifts().is_empty() {
+        // 근무마다 한 칸인 총 운행의 평균: 한 사람이 하루에 운행한 시간
+        ws.write_string_with_format(1, 9, "1일 평균 운행시간", &label)?;
+        ws.write_formula_with_format(2, 9, average("J"), &minutes)?;
+        ws.merge_range(1, 10, 1, 11, "근로기준법 상 불법", &label)?;
+        ws.merge_range(2, 10, 2, 11, "", &count("건"))?;
+        let n = Formula::new(format!(r#"COUNTIF(L{r1}:L{rn}, "불법")"#));
+        ws.write_formula_with_format(2, 10, n, &count("건"))?;
+        ws.add_conditional_format(2, 10, 2, 11, &red("$K$3>0"))?;
     }
     Ok(())
 }
@@ -844,7 +1008,8 @@ fn write_route_sheets(
 }
 
 /// 실시간·완료 기록 파일을 쓴다 (원본 【6-39】 `_core_excel_save`의 쓰기, 【6-41】 `_axs`).
-/// 탭 순서: 노선별 분석 탭(`analysis`, `_완료`, D092) → `sheets`(시트 이름, 기록들) → 관찰이 있으면 [`OBSERVED_SHEET`] (D093).
+/// 탭 순서: 노선별 분석 탭(`analysis`, `_완료`, D092) → `sheets`(시트 이름, 기록들) → 관찰이 있으면 [`OBSERVED_SHEET`] (D093)
+/// → 분석 탭이 있으면 [`CRITERIA_SHEET`] (D124).
 /// 출처는 분석 탭이 있으면 맨 뒤(D101), 없으면(실시간 파일) 원본처럼 맨 앞. 기록이 없는 시트는 머리글만 쓰고 꾸미지 않는다(원본 빈 표).
 ///
 /// # Errors
@@ -908,6 +1073,9 @@ pub fn write_live(
             set_width(ws, c, w)?;
         }
     }
+    if analysis.is_some_and(|a| a.form == Form::Trips) {
+        write_criteria_sheet(&mut wb)?;
+    }
     if let (Some(src), Some(_)) = (source, analysis) {
         write_source_sheet(&mut wb, src)?;
     }
@@ -948,6 +1116,129 @@ fn data_widths(rows: &[&Record], cols: [&str; 5]) -> Widths {
 /// 엑셀 열 폭 단위로 잰 글자 폭: 한글·한자 등 넓은 글자는 2, 나머지는 1.
 fn text_width(s: &str) -> usize {
     s.chars().map(|c| if c >= '\u{1100}' { 2 } else { 1 }).sum()
+}
+
+/// 불법 판정의 법적 근거·셈법·판정하지 못하는 것 (D124). 조문은 국가법령정보센터 2026-12-23 확인
+const CRITERIA: [(&str, &str); 30] = [
+    ("■ 여객자동차운수사업법 판정 (바퀴마다)", ""),
+    (
+        "근거",
+        "여객자동차 운수사업법 제21조 제11항, 같은 법 시행규칙 제44조의6 제1항",
+    ),
+    (
+        "",
+        "https://www.law.go.kr/법령/여객자동차운수사업법시행규칙/제44조의6",
+    ),
+    (
+        "내용",
+        "시내버스는 1회 운행을 마친 뒤 10분 이상, 운행시간이 2시간 이상이면 15분 이상, 4시간 이상이면 30분 이상의 휴식시간을 보장해야 합니다.",
+    ),
+    (
+        "셈법",
+        "운행 = 도착시각 - 출발시각, 휴식 = 다음 출발시각 - 도착시각. 휴식이 위 기준보다 짧으면 불법입니다.",
+    ),
+    ("", ""),
+    ("■ 근로기준법 판정 (근무마다)", ""),
+    ("근거", "근로기준법 제54조 제1항 (휴게)"),
+    ("", "https://www.law.go.kr/법령/근로기준법/제54조"),
+    (
+        "내용",
+        "근로시간이 4시간인 경우 30분 이상, 8시간인 경우 1시간 이상의 휴게시간을 근로시간 도중에 주어야 합니다.",
+    ),
+    (
+        "관련 조문",
+        "제50조: 근로시간은 휴게시간을 빼고 셉니다. 제59조: 휴게시간을 노사 합의로 바꿀 수 있는 특례에서 노선버스 운송사업은 제외됩니다.",
+    ),
+    (
+        "근무",
+        "교대 앞 바퀴들을 오전, 교대 뒤 바퀴들을 오후 근무로 보고, 한 근무는 한 사람이 같은 차로 했다고 봅니다.",
+    ),
+    (
+        "근로시간",
+        "총 운행시간만으로 셉니다. 휴식시간과 아래의 다른 업무 시간은 넣지 않습니다.",
+    ),
+    (
+        "휴게시간",
+        "같은 근무 안에서 바퀴와 바퀴 사이에 쉰 시간을 모두 더합니다. 교대하는 사이, 첫 운행 전, 마지막 운행 뒤는 넣지 않습니다.",
+    ),
+    (
+        "셈법",
+        "총 운행이 8시간(480분) 이상인데 총 휴식이 60분 미만이거나, 총 운행이 4시간(240분) 이상인데 총 휴식이 30분 미만이면 불법입니다.",
+    ),
+    (
+        "",
+        "초까지 모두 더한 뒤 분으로 내리므로, 바퀴마다 적힌 분을 더한 값보다 몇 분 많을 수 있습니다.",
+    ),
+    ("", ""),
+    ("■ 판정하지 않는 경우", ""),
+    (
+        "",
+        "하루 운행 횟수를 정하지 않은 노선은 판정하지 않고, 교대 회차를 정하지 않은 노선은 근로기준법 판정을 하지 않습니다.",
+    ),
+    (
+        "",
+        "여객자동차운수사업법은 바퀴 수 미달 차량을 판정하지 않습니다.",
+    ),
+    (
+        "바퀴 수 미달",
+        "차량이 바뀌거나 고장 나서 하루 바퀴 수를 채우지 못한 차는, 온전한 한 근무가 있을 때만 그 근무를 근로기준법으로 판정하고 나머지는 빈칸으로 둡니다.",
+    ),
+    (
+        "",
+        "같은 날 같은 노선에서 바퀴 수를 다 채운 차들의 오전 마지막 출발과 오후 첫 출발로 오전과 오후를 나눕니다. 그 근무의 바퀴 수가 모두 있고 중간에 한 바퀴를 돌 만큼 빈 시간이 없어야 온전한 근무로 봅니다. 오전과 오후가 쉼 없이 이어져 교대한 곳을 알 수 없으면 빈칸으로 둡니다.",
+    ),
+    (
+        "",
+        "출발이나 도착 시각을 받지 못해 시간을 셀 수 없으면 여객자동차운수사업법은 판정 불가로 적고, 근로기준법은 빈칸으로 둡니다.",
+    ),
+    ("", ""),
+    ("■ 이 판정의 한계", ""),
+    (
+        "",
+        "이 판정은 버스의 출발·도착 시각으로 계산한 운행시간과 휴식시간만 사용합니다. 운행 전 준비, 운행 후 정리, 운행 사이의 검차·세차·연료 충전·차량 정비·배차 지시 수령 등도 업무이지만, 데이터로 일률적으로 정할 수 없어 판정에 넣지 못했습니다. 양해 바랍니다.",
+    ),
+    (
+        "",
+        "따라서 실제 근로시간은 표시보다 길고, 실제 휴게시간은 표시보다 짧을 수 있습니다.",
+    ),
+    (
+        "",
+        "근무 도중 운전자나 차량이 바뀌었는지는 데이터로 알 수 없습니다.",
+    ),
+    (
+        "",
+        "2026-12-10부터 근로시간이 4시간인 경우 근로자가 명시적으로 요청하면 휴게시간을 주지 않아도 됩니다. 요청했는지는 데이터로 알 수 없어 반영하지 않습니다.",
+    ),
+    (
+        "",
+        "서울시가 보내 준 시각으로 계산한 참고 자료이며 법률 자문이 아닙니다. 법령이 바뀌었을 수 있으니 중요한 일에 쓰기 전에 확인하세요.",
+    ),
+];
+
+/// 판정 기준 시트. 근거 조문 칸에는 링크를 건다.
+fn write_criteria_sheet(wb: &mut Workbook) -> Result<(), rust_xlsxwriter::XlsxError> {
+    let top = Format::new().set_align(FormatAlign::Top);
+    let bold = Format::new().set_bold();
+    let wrap = top.clone().set_text_wrap();
+    let link = Format::new()
+        .set_font_color(0x0005_63C1)
+        .set_underline(FormatUnderline::Single);
+    let ws = wb.add_worksheet();
+    ws.set_name(CRITERIA_SHEET)?;
+    for (r, (a, b)) in (0u32..).zip(CRITERIA) {
+        let head = if a.starts_with('■') { &bold } else { &top };
+        ws.write_string_with_format(r, 0, a, head)?;
+        if let Some(url) = find_url(b) {
+            ws.write_url_with_format(r, 1, Url::new(url).set_text(b), &link)?;
+        } else {
+            ws.write_string_with_format(r, 1, b, &wrap)?;
+            // 줄바꿈한 칸의 높이: 엑셀이 열 때 스스로 늘리지 않는 프로그램에서도 다 보이게
+            let lines = u16::try_from(text_width(b).div_ceil(90).max(1)).unwrap_or(1);
+            ws.set_row_height(r, 16.5 * f64::from(lines))?;
+        }
+    }
+    set_width(ws, 0, 12.0)?;
+    set_width(ws, 1, 96.0)
 }
 
 /// 출처 시트를 지금 위치(맨 뒤, D101)에 쓴다. URL이 든 칸에는 링크를 건다.

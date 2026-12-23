@@ -5,8 +5,10 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
 use calamine::{BorderStyle, Data, FillPattern, Reader, Style, Xlsx, open_workbook};
-use dbr_core::analyze::{Cell, Form, RouteRules, Span, Verdict, analyze};
-use dbr_core::xlsx::{RouteInfo, column_widths, read_done, sheet_xml, write_live, zip_text};
+use dbr_core::analyze::{Cell, Form, Part, RouteRules, Shift, Span, Verdict, Work, analyze};
+use dbr_core::xlsx::{
+    CRITERIA_SHEET, RouteInfo, column_widths, read_done, sheet_xml, write_live, zip_text,
+};
 use quick_xml::XmlVersion;
 use quick_xml::events::Event;
 
@@ -421,53 +423,75 @@ fn trip_tab_has_date_route_info_and_one_row_per_trip() {
     let txt = |s: &str| Cell::Text(s.into());
     assert_eq!(grid[0][0], txt("2026-12-02 (수)"));
     assert_eq!(
-        grid[1][..6],
+        grid[1],
         [
             txt("143"),
             txt("간선"),
+            txt("정류소"),
             txt("기점"),
             txt("노선 길이"),
             txt("종점"),
-            txt("정류소")
+            txt("1회 평균 운행시간"),
+            txt("여객자동차운수사업법 상 불법"),
+            Cell::Empty,
+            txt("1일 평균 운행시간"),
+            txt("근로기준법 상 불법"),
+            Cell::Empty,
         ]
     );
     assert_eq!(
         grid[2][2..6],
         [
+            txt("113개"),
             txt("정릉산장아파트 (08161)"),
             txt("62.2 km"),
             txt("대진여객차고지 (08344)"),
-            txt("113개")
         ]
     );
-    assert_eq!(
-        grid[2][6],
-        Cell::Formula(format!(
-            "IFERROR(ROUND(AVERAGE(F6:F{}), 0), \"\")",
-            5 + analysis.sheets[i].trips().len()
-        ))
-    );
-    assert!(grid[3].iter().all(|c| *c == Cell::Empty), "4행은 빈 행");
+    let last = 5 + analysis.sheets[i].trips().len();
+    let average = |c| Cell::Formula(format!("IFERROR(ROUND(AVERAGE({c}6:{c}{last}), 0), \"\")"));
+    assert_eq!((&grid[2][6], &grid[2][9]), (&average("G"), &average("J")));
+    assert!(matches!(&grid[3][0], Cell::Text(t) if t.contains("8시간 이상 60분")));
+    assert_eq!(grid[3][6], txt("여객자동차운수사업법 (바퀴마다)"));
+    assert_eq!(grid[3][9], txt("근로기준법 (근무마다)"));
     assert_eq!(
         grid[4],
         [
             "차량번호",
+            "근무",
             "출발시각",
             "첫 정류소",
             "도착시각",
             "마지막 정류소",
             "운행(분)",
             "휴식(분)",
-            "불법"
+            "정상/불법",
+            "총 운행(분)",
+            "총 휴식(분)",
+            "정상/불법"
         ]
         .map(txt)
     );
-    // 6행 = 첫 바퀴: 정류소 글자, 운행 수식은 같은 행 도착−출발
-    assert_eq!(grid[5][2], txt(&first.start.stop));
-    assert_eq!(grid[5][4], txt(&first.end.stop));
+    // 143은 2바퀴씩 한 근무: 6~7행 합계 (D124)
+    let f = |s: &str| Cell::Formula(s.into());
     assert_eq!(
-        grid[5][5],
-        Cell::Formula("INT(ROUND((D6-B6)*86400,0)/60)".into())
+        grid[5][9..],
+        [
+            f("INT(ROUND((SUM(E6:E7)-SUM(C6:C7))*86400,0)/60)"),
+            f("INT(ROUND((SUM(C7:C7)-SUM(E6:E6))*86400,0)/60)"),
+            f(r#"IF(OR(AND(J6>=480, K6<60), AND(J6>=240, K6<30)), "불법", "정상")"#),
+        ]
+    );
+    assert_eq!(grid[5][1], txt("오전"));
+    assert_eq!(grid[7][1], txt("오후"));
+    let (_, basis) = sheets.iter().find(|(n, _)| n == CRITERIA_SHEET).unwrap();
+    assert_eq!(basis[0][0], txt("■ 여객자동차운수사업법 판정 (바퀴마다)"));
+    // 6행 = 첫 바퀴: 정류소 글자, 운행 수식은 같은 행 도착−출발
+    assert_eq!(grid[5][3], txt(&first.start.stop));
+    assert_eq!(grid[5][5], txt(&first.end.stop));
+    assert_eq!(
+        grid[5][6],
+        Cell::Formula("INT(ROUND((E6-C6)*86400,0)/60)".into())
     );
     assert_eq!(grid.len(), 5 + analysis.sheets[i].trips().len());
     fs::remove_dir_all(&dir).unwrap();
@@ -496,10 +520,115 @@ fn trip_times_count_hours_from_business_day_midnight() {
         Some(Data::DateTime(d)) => (d.as_f64() * 86_400.0).round(),
         other => panic!("{other:?}"),
     };
-    assert!((secs(1) - f64::from(23 * 3600 + 25 * 60 + 51)).abs() < 0.5);
-    assert!((secs(3) - f64::from(24 * 3600 + 9 * 60 + 44)).abs() < 0.5);
+    assert!((secs(2) - f64::from(23 * 3600 + 25 * 60 + 51)).abs() < 0.5);
+    assert!((secs(4) - f64::from(24 * 3600 + 9 * 60 + 44)).abs() < 0.5);
     assert_eq!(analysis.sheets[0].trips()[0].run, Span::Minutes(43));
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn shifts_judge_working_time_by_driving_only() {
+    // 근로시간은 운행시간만 (D124): 운행 7시간 59분 + 휴식 40분은 8시간 근로가 아니라 30분이면 된다
+    let run = |run, rest| Work { run, rest }.illegal();
+    assert!(!run(479, 40));
+    assert!(run(480, 59));
+    assert!(!run(480, 60));
+    assert!(run(240, 29));
+    assert!(!run(240, 30));
+    assert!(!run(239, 0));
+
+    let trip = |from: &str, to: &str| {
+        [
+            rec(&format!("2026-12-17 {from}"), "운행시작", "A (01001)"),
+            rec(&format!("2026-12-17 {to}"), "운행종료", "F (01006)"),
+        ]
+    };
+    // 오전 휴식 30:40 + 29:40 = 60:20 → 60분 (바퀴마다 내리면 59분이 되어 불법으로 잘못 나온다)
+    let records = [
+        trip("04:00:00", "06:45:00"),
+        trip("07:15:40", "10:00:40"),
+        trip("10:30:20", "13:15:20"),
+        trip("15:00:00", "17:45:00"),
+        trip("18:00:00", "20:45:00"),
+        trip("21:00:00", "23:45:00"),
+    ]
+    .concat();
+    let split = |shift| RouteRules::from([("R".to_owned(), (6, shift))]);
+    let a = analyze(records.clone(), &[], &split(3)).unwrap();
+    let shift = |part, rest| Shift {
+        trips: 3,
+        part: Some(part),
+        work: Some(Work { run: 495, rest }),
+    };
+    assert_eq!(
+        a.sheets[0].shifts(),
+        [shift(Part::Am, 60), shift(Part::Pm, 30)]
+    );
+    assert_eq!(a.counts(), (0, 1));
+    // 교대 회차가 없으면 한 사람의 근무를 알 수 없어 판정하지 않는다
+    let a = analyze(records.clone(), &[], &split(0)).unwrap();
+    assert_eq!(a.sheets[0].shifts(), [] as [Shift; 0]);
+    // 시각이 빠진 근무는 빈칸
+    let mut lost = records;
+    lost.remove(1);
+    let a = analyze(lost, &[], &split(3)).unwrap();
+    assert_eq!(a.sheets[0].shifts()[0].part, Some(Part::Am));
+    assert_eq!(a.sheets[0].shifts()[0].work, None);
+}
+
+#[test]
+fn shifts_of_short_cars_are_found_only_when_certain() {
+    // 하루 4바퀴, 교대 2회차. 다 찬 차: 오전 마지막 출발 08:00, 오후 첫 출발 12:00 (D125)
+    let car = |name: &str, laps: &[(&str, &str)]| {
+        let mut out = Vec::new();
+        for (from, to) in laps {
+            for (t, kind) in [(from, "운행시작"), (to, "운행종료")] {
+                let mut r = rec(&format!("2026-12-17 {t}:00"), kind, "A (01001)");
+                name.clone_into(&mut r.car);
+                out.push(r);
+            }
+        }
+        out
+    };
+    let (a1, a2) = (("04:00", "07:20"), ("08:00", "11:20"));
+    let (p1, p2) = (("12:00", "16:10"), ("16:50", "21:00"));
+    let find = |laps: &[(&str, &str)], full: bool| {
+        let mut records = car("미달", laps);
+        if full {
+            records.extend(car("다참", &[a1, a2, p1, p2]));
+        }
+        let a = analyze(records, &[], &RouteRules::from([("R".into(), (4, 2))])).unwrap();
+        let sheet = &a.sheets[0];
+        // 미달 차의 근무만: 다 찬 차와 첫 출발이 같거나 늦을 수 있어 바퀴 순서로 찾는다
+        let trips = sheet.trips();
+        let mut at = 0;
+        let mut out = Vec::new();
+        for s in sheet.shifts() {
+            if trips[at].start.car == "미달" {
+                out.push((s.trips, s.part, s.work.map(Work::illegal)));
+            }
+            at += s.trips;
+        }
+        out
+    };
+    let blank = |n| (n, None, None);
+    let am = (2, Some(Part::Am), Some(false));
+    let pm = (2, Some(Part::Pm), Some(true));
+    // 한 근무만 온전함
+    assert_eq!(find(&[a1, a2], true), [am]);
+    assert_eq!(find(&[p1, p2], true), [pm]);
+    // 오전 한 바퀴 뒤 다른 차로 바뀌고 오후에 다시 나옴: 오전은 빈칸, 오후만 판정
+    assert_eq!(find(&[a1, p1, p2], true), [blank(1), pm]);
+    // 쉼 없이 이어진 3바퀴는 교대가 어디인지 알 수 없다
+    assert_eq!(find(&[a2, p1, p2], true), [blank(3)]);
+    // 경계 사이(08:00~12:00)에 나선 바퀴
+    assert_eq!(find(&[("10:00", "13:20")], true), [blank(1)]);
+    // 두 바퀴 사이가 한 바퀴 넘게 비면 다른 사람일 수 있다
+    let early = ("03:00", "04:30");
+
+    assert_eq!(find(&[early, a2], true), [blank(2)]);
+    // 기준이 될 다 찬 차가 없음
+    assert_eq!(find(&[a1, a2], false), [blank(2)]);
 }
 
 // ── 누락 행 (D093) ──
