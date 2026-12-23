@@ -92,11 +92,11 @@ pub enum Update {
     Stopped,
     SaveFailed(SaveError),
     /// 완료 전환 (원본 "완료 전환: {파일}") 뒤 새 실시간 파일 ("실시간 기록파일 변경").
-    /// `analysis`: `_완료`에 넣은 노선 분석 탭의 불법 횟수, 실패면 원자료 탭만 (D092)
+    /// `analysis`: `_완료`에 넣은 노선 분석 탭의 불법 횟수(여객자동차법, 근로기준법), 실패면 원자료 탭만 (D092)
     Completed {
         done: PathBuf,
         live: PathBuf,
-        analysis: Result<usize, AnalyzeError>,
+        analysis: Result<(usize, usize), AnalyzeError>,
     },
     /// 완료 전환 실패. 다음 저장 때 다시 시도한다 (D047)
     CompleteFailed(io::Error),

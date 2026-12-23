@@ -175,24 +175,37 @@ pub fn parse_interval(text: &str) -> Result<u64, &'static str> {
         .ok_or("갱신주기는 10초 이상이어야 합니다.")
 }
 
-/// 예약 시각 검사: 년·월·일·시·분 (원본 【6-44】【6-46】 `ok`)
-pub fn check_schedule(
-    fields: &[String; 5],
-    now: NaiveDateTime,
-) -> Result<NaiveDateTime, &'static str> {
+/// 예약 시각 입력란: 년·월·일·시·분
+fn parse_schedule(fields: &[String; 5]) -> Result<NaiveDateTime, &'static str> {
     let bad = "올바른 날짜/시간을 입력해주세요.";
     let mut n = [0_u32; 5];
     for (v, f) in n.iter_mut().zip(fields) {
         *v = f.trim().parse().ok().ok_or(bad)?;
     }
     let year = i32::try_from(n[0]).ok().ok_or(bad)?;
-    let target = NaiveDate::from_ymd_opt(year, n[1], n[2])
+    NaiveDate::from_ymd_opt(year, n[1], n[2])
         .and_then(|d| d.and_hms_opt(n[3], n[4], 0))
-        .ok_or(bad)?;
-    if target <= now {
+        .ok_or(bad)
+}
+
+/// 예약 시각과 함께 정한 중지 시각 (정하지 않으면 `None`, D122)
+pub type Booking = (NaiveDateTime, Option<NaiveDateTime>);
+
+/// 예약 시각 검사 (원본 【6-44】【6-46】 `ok`). `until`: 시작 예약에 함께 정한 중지 시각
+pub fn check_schedule(
+    fields: &[String; 5],
+    until: Option<&[String; 5]>,
+    now: NaiveDateTime,
+) -> Result<Booking, &'static str> {
+    let at = parse_schedule(fields)?;
+    if at <= now {
         return Err("현재 시각 이후로 설정해야 합니다.");
     }
-    Ok(target)
+    let until = until.map(parse_schedule).transpose()?;
+    if until.is_some_and(|u| u <= at) {
+        return Err("중지 시각은 시작 시각보다 뒤여야 합니다.");
+    }
+    Ok((at, until))
 }
 
 /// 운행 횟수·교대 검사: (노선, 하루 운행 횟수, 교대 회차), 0은 없음 (원본 【6-20-4】 `ok`)
@@ -420,10 +433,32 @@ impl ReanalyzeDialog {
     }
 }
 
+/// 예약 시각 입력란 한 줄
+fn schedule_row(ui: &mut Ui, fields: &mut [String; 5]) {
+    ui.horizontal(|ui| {
+        for (text, (unit, width)) in fields.iter_mut().zip([
+            ("년", 52.0),
+            ("월", 32.0),
+            ("일", 32.0),
+            ("시", 32.0),
+            ("분", 32.0),
+        ]) {
+            ui.add(
+                TextEdit::singleline(text)
+                    .desired_width(width * crate::app::text_k(ui))
+                    .align(Align2::CENTER_CENTER),
+            );
+            ui.label(unit);
+        }
+    });
+}
+
 /// 예약 창: 시작 또는 중지 (원본 【6-44】【6-46】)
 pub struct ScheduleDialog {
     start: bool,
     fields: [String; 5],
+    /// 시작 예약에 함께 정하는 중지 시각. 정하지 않으면 계속 기록한다 (D122)
+    until: Option<[String; 5]>,
     error: Option<&'static str>,
 }
 
@@ -434,6 +469,7 @@ impl ScheduleDialog {
         Self {
             start,
             fields: [f("%Y"), f("%m"), f("%d"), f("%H"), f("%M")],
+            until: None,
             error: None,
         }
     }
@@ -442,7 +478,7 @@ impl ScheduleDialog {
         self.start
     }
 
-    pub fn show(&mut self, ctx: &egui::Context) -> Outcome<NaiveDateTime> {
+    pub fn show(&mut self, ctx: &egui::Context) -> Outcome<Booking> {
         let now = Local::now().naive_local();
         // 현재 시각 줄을 1초마다 고친다
         ctx.request_repaint_after(Duration::from_secs(1));
@@ -459,28 +495,30 @@ impl ScheduleDialog {
             }
             ui.label(format!("현재 시각: {}", now.format("%Y-%m-%d %H:%M:%S")));
             ui.label(format!("기록을 {what}할 시각을 입력하세요:"));
-            ui.horizontal(|ui| {
-                for (text, (unit, width)) in self.fields.iter_mut().zip([
-                    ("년", 52.0),
-                    ("월", 32.0),
-                    ("일", 32.0),
-                    ("시", 32.0),
-                    ("분", 32.0),
-                ]) {
-                    ui.add(
-                        TextEdit::singleline(text)
-                            .desired_width(width * crate::app::text_k(ui))
-                            .align(Align2::CENTER_CENTER),
-                    );
-                    ui.label(unit);
+            schedule_row(ui, &mut self.fields);
+            if self.start {
+                let on = self.until.is_some();
+                if crate::app::tick(ui, on, "중지할 시각도 정하기", false).clicked() {
+                    // 날짜를 다시 넣지 않게 시작 시각에서 고친다
+                    self.until = (!on).then(|| self.fields.clone());
+                    self.error = None;
                 }
-            });
+                if let Some(until) = &mut self.until {
+                    schedule_row(ui, until);
+                } else {
+                    ui.weak("정하지 않으면 직접 중지할 때까지 계속 기록합니다.");
+                }
+            }
             error_line(ui, self.error);
             pressed = ok_cancel(ui, "확인", "취소").or(pressed);
         });
         match pressed {
-            Some(true) => match check_schedule(&self.fields, Local::now().naive_local()) {
-                Ok(at) => Outcome::Ok(at),
+            Some(true) => match check_schedule(
+                &self.fields,
+                self.until.as_ref(),
+                Local::now().naive_local(),
+            ) {
+                Ok(booking) => Outcome::Ok(booking),
                 Err(e) => {
                     self.error = Some(e);
                     Outcome::Open
@@ -1026,38 +1064,56 @@ mod tests {
             .and_then(|d| d.and_hms_opt(10, 31, 0))
             .expect("시각");
         assert_eq!(
-            check_schedule(&f(["2026", "12", "09", "10", "31"]), now),
-            Ok(later)
+            check_schedule(&f(["2026", "12", "09", "10", "31"]), None, now),
+            Ok((later, None))
         );
         assert_eq!(
-            check_schedule(&f([" 2026", "12", "9", "10 ", "31"]), now),
-            Ok(later)
+            check_schedule(&f([" 2026", "12", "9", "10 ", "31"]), None, now),
+            Ok((later, None))
         );
         let past = Err("현재 시각 이후로 설정해야 합니다.");
         // 지금 분(초는 0)은 지난 시각
         assert_eq!(
-            check_schedule(&f(["2026", "12", "09", "10", "30"]), now),
+            check_schedule(&f(["2026", "12", "09", "10", "30"]), None, now),
             past
         );
         assert_eq!(
-            check_schedule(&f(["2025", "12", "09", "11", "00"]), now),
+            check_schedule(&f(["2025", "12", "09", "11", "00"]), None, now),
             past
         );
         let bad = Err("올바른 날짜/시간을 입력해주세요.");
         assert_eq!(
-            check_schedule(&f(["2027", "02", "30", "10", "00"]), now),
+            check_schedule(&f(["2027", "02", "30", "10", "00"]), None, now),
             bad
         );
         assert_eq!(
-            check_schedule(&f(["2027", "01", "01", "24", "00"]), now),
+            check_schedule(&f(["2027", "01", "01", "24", "00"]), None, now),
             bad
         );
         assert_eq!(
-            check_schedule(&f(["2027", "01", "01", "가", "00"]), now),
+            check_schedule(&f(["2027", "01", "01", "가", "00"]), None, now),
             bad
         );
         assert_eq!(
-            check_schedule(&f(["2027", "01", "01", "-1", "00"]), now),
+            check_schedule(&f(["2027", "01", "01", "-1", "00"]), None, now),
+            bad
+        );
+        // 함께 정한 중지 시각은 시작보다 뒤 (D122)
+        let start = f(["2026", "12", "09", "10", "31"]);
+        let until = f(["2026", "12", "10", "02", "00"]);
+        let end = NaiveDate::from_ymd_opt(2026, 12, 10)
+            .and_then(|d| d.and_hms_opt(2, 0, 0))
+            .expect("시각");
+        assert_eq!(
+            check_schedule(&start, Some(&until), now),
+            Ok((later, Some(end)))
+        );
+        assert_eq!(
+            check_schedule(&start, Some(&start), now),
+            Err("중지 시각은 시작 시각보다 뒤여야 합니다.")
+        );
+        assert_eq!(
+            check_schedule(&start, Some(&f(["2026", "12", "", "02", "00"])), now),
             bad
         );
     }

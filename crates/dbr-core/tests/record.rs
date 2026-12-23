@@ -8,7 +8,7 @@ use calamine::{Data, FillPattern, Reader, Xlsx, open_workbook};
 use chrono::NaiveDateTime;
 use dbr_core::analyze::RouteRules;
 use dbr_core::record::{Recorder, reanalyze};
-use dbr_core::xlsx::{Record, SOURCE_SHEET, Source, column_widths, read_done};
+use dbr_core::xlsx::{CRITERIA_SHEET, Record, SOURCE_SHEET, Source, column_widths, read_done};
 
 /// `tools/make_live_golden.py`의 `RECORDS`와 같다.
 const RECORDS: [[&str; 5]; 4] = [
@@ -170,9 +170,16 @@ fn record_rollover_matches_python() {
     let tabs: Vec<&str> = got.iter().map(|s| s.0.as_str()).collect();
     assert_eq!(
         tabs,
-        ["143", "1113", "2026-12-08 전체데이터(시간순)", SOURCE_SHEET]
+        [
+            "143",
+            "1113",
+            "2026-12-08 전체데이터(시간순)",
+            CRITERIA_SHEET,
+            SOURCE_SHEET
+        ]
     );
     got.drain(..2);
+    got.retain(|s| s.0 != CRITERIA_SHEET);
     got.reverse();
     got[1].0 = "2026-12-08".into();
     assert_eq!(got, sheets(&fixture("live/done.xlsx")));
@@ -273,7 +280,13 @@ fn record_observed_sheet_follows_business_day() {
     );
     assert_eq!(
         names(&done),
-        ["143", "1113", "2026-12-08 전체데이터(시간순)", "누락 관찰"]
+        [
+            "143",
+            "1113",
+            "2026-12-08 전체데이터(시간순)",
+            "누락 관찰",
+            CRITERIA_SHEET
+        ]
     );
     assert_eq!(observed(rec.live_path()), ["2026-12-09 03:20:00"]);
     assert!(!rec.unsaved());
@@ -314,7 +327,8 @@ fn reanalyze_writes_new_v2_file_and_keeps_original() {
             "1113",
             "2026-12-08 전체데이터(시간순)",
             "2026-12-09 전체데이터(시간순)",
-            "누락 관찰"
+            "누락 관찰",
+            CRITERIA_SHEET
         ]
     );
     let again = reanalyze(rec.live_path(), &RouteRules::new(), &HashMap::new(), None).unwrap();
@@ -383,10 +397,16 @@ fn record_rollover_writes_one_day_file() {
         .rollover(at("2026-12-09 03:00:30"), &rules)
         .unwrap()
         .unwrap();
-    assert_eq!(done.analysis.unwrap(), 0);
+    assert_eq!(done.analysis.unwrap(), (0, 0));
     assert_eq!(
         names(&done.path),
-        ["143", "1113", "2026-12-08 전체데이터(시간순)", SOURCE_SHEET]
+        [
+            "143",
+            "1113",
+            "2026-12-08 전체데이터(시간순)",
+            CRITERIA_SHEET,
+            SOURCE_SHEET
+        ]
     );
     // 분석 탭은 기록으로 읽지 않는다
     assert_eq!(read_done(&done.path).unwrap().0.len(), 3);

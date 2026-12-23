@@ -100,6 +100,63 @@ pub struct Trip<'a> {
     pub verdict: Option<Verdict>,
 }
 
+/// 오전(교대 앞)·오후(교대 뒤)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Am,
+    Pm,
+}
+
+/// 한 사람의 근무: 교대 앞 또는 뒤 바퀴들. 근로기준법 제54조 판정 단위 (D124)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shift {
+    /// 바퀴 수
+    pub trips: usize,
+    /// 온전한 한 근무인지 가릴 수 없으면 `None` (D125)
+    pub part: Option<Part>,
+    /// 가릴 수 없거나 시각 없는 누락 행이 끼면 `None`
+    pub work: Option<Work>,
+}
+
+/// 근무 하나의 총 운행·총 휴식(분)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Work {
+    pub run: i64,
+    pub rest: i64,
+}
+
+impl Work {
+    /// 근로시간은 운행시간만으로 센다: 8시간 이상 1시간, 4시간 이상 30분보다 덜 쉬었으면 불법 (D124)
+    #[must_use]
+    pub fn illegal(self) -> bool {
+        (self.run >= 480 && self.rest < 60) || (self.run >= 240 && self.rest < 30)
+    }
+
+    /// 바퀴마다 분으로 내리면 휴식이 실제보다 짧게 모이므로 초로 더한 뒤 내린다
+    fn of(trips: &[Trip<'_>]) -> Option<Self> {
+        let laps = laps(trips)?;
+        let run: i64 = laps.iter().map(|(a, b)| (*b - *a).num_seconds()).sum();
+        let rest: i64 = laps
+            .windows(2)
+            .map(|w| (w[1].0 - w[0].1).num_seconds())
+            .sum();
+        Some(Self {
+            run: run / 60,
+            rest: rest / 60,
+        })
+    }
+}
+
+/// 바퀴마다 출발·도착 시각. 하나라도 없으면 `None`
+fn laps(trips: &[Trip<'_>]) -> Option<Vec<(NaiveDateTime, NaiveDateTime)>> {
+    let laps = trips.iter().map(|t| Some((time(t.start)?, time(t.end)?)));
+    laps.collect()
+}
+
+fn time(r: &Record) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(&r.time, "%Y-%m-%d %H:%M:%S").ok()
+}
+
 #[derive(Debug)]
 pub enum AnalyzeError {
     BadTime(String),
@@ -337,6 +394,46 @@ pub fn analyze(
     })
 }
 
+/// 바퀴 수 미달 차에서 온전한 근무만 가려낸다 (D125). 애매하면 `part`를 비운다.
+/// `am`: 오전 바퀴 수, `border`: (오전 마지막 출발의 끝, 오후 첫 출발의 처음)과 오후 바퀴 수.
+fn short_shifts(
+    car: &[Trip<'_>],
+    am: usize,
+    border: Option<((NaiveDateTime, NaiveDateTime), usize)>,
+) -> Vec<Shift> {
+    let blank = |trips| Shift {
+        trips,
+        part: None,
+        work: None,
+    };
+    let (Some(laps), Some(((am_last, pm_first), pm))) = (laps(car), border) else {
+        return vec![blank(car.len())];
+    };
+    let n = laps.iter().take_while(|l| l.0 <= am_last).count();
+    // 한 바퀴를 돌 만큼 비었는지: 그 사이에 다른 차로 옮겼을 수 있다
+    let lap = laps.iter().map(|(a, b)| *b - *a).min().unwrap_or_default();
+    let hole = |i: usize| laps[i + 1].0 - laps[i].1 >= lap;
+    let between = laps.get(n).is_some_and(|l| l.0 < pm_first);
+    // 오전·오후가 쉼 없이 이어지면 몇 번째 바퀴에서 교대했는지 알 수 없다
+    if between || (0 < n && n < car.len() && !hole(n - 1)) {
+        return vec![blank(car.len())];
+    }
+    [(0..n, am, Part::Am), (n..car.len(), pm, Part::Pm)]
+        .into_iter()
+        .filter(|(r, ..)| !r.is_empty())
+        .map(|(r, need, part)| {
+            if r.len() != need || (r.start..r.end - 1).any(hole) {
+                return blank(r.len());
+            }
+            Shift {
+                trips: need,
+                part: Some(part),
+                work: Work::of(&car[r]),
+            }
+        })
+        .collect()
+}
+
 /// 기록의 첫·끝 영업일 (시각 있는 행 기준)
 fn days(rows: &[(Option<NaiveDateTime>, Record)]) -> Option<(NaiveDate, NaiveDate)> {
     let days = rows.iter().filter_map(|(t, _)| t.map(business_day_of));
@@ -354,7 +451,54 @@ fn route_sort_key(route: &str) -> (bool, u64, String) {
     )
 }
 
+impl Analysis {
+    /// 불법 횟수: (여객자동차법 바퀴, 근로기준법 근무)
+    #[must_use]
+    pub fn counts(&self) -> (usize, usize) {
+        let shifts = self.sheets.iter().flat_map(RouteSheet::shifts);
+        (
+            self.illegal,
+            shifts.filter(|s| s.work.is_some_and(Work::illegal)).count(),
+        )
+    }
+}
+
 impl RouteSheet {
+    /// 근무별 총 운행·총 휴식 (D124), [`Self::trips`]와 같은 순서.
+    /// 교대 회차가 없는 노선은 한 사람의 근무를 알 수 없어 빈 목록.
+    #[must_use]
+    pub fn shifts(&self) -> Vec<Shift> {
+        let Some(limit) = self.limit.filter(|_| self.judge) else {
+            return Vec::new();
+        };
+        let am = (limit - 1) / 2;
+        let trips = self.trips();
+        let cars: Vec<&[Trip<'_>]> = trips.chunk_by(|a, b| a.start.car == b.start.car).collect();
+        let is_short = |car: &[Trip<'_>]| self.short_cars.contains(&car[0].start.car);
+        // 바퀴 수가 다 찬 차의 오전 마지막 출발 중 가장 늦은 것, 오후 첫 출발 중 가장 이른 것
+        let start = |i: usize| {
+            let full = cars.iter().filter(|c| !is_short(c));
+            full.filter_map(move |c| time(c.get(i)?.start))
+        };
+        let pm = cars.iter().find(|c| !is_short(c)).map(|c| c.len() - am);
+        let border = start(am - 1).max().zip(start(am).min());
+        let border = border.filter(|(a, b)| a < b).zip(pm);
+        let mut out = Vec::new();
+        for car in cars {
+            if is_short(car) {
+                out.extend(short_shifts(car, am, border));
+                continue;
+            }
+            let parts = car.split_inclusive(|t| t.rest == Span::Shift);
+            out.extend(parts.zip([Part::Am, Part::Pm]).map(|(p, part)| Shift {
+                trips: p.len(),
+                part: Some(part),
+                work: Work::of(p),
+            }));
+        }
+        out
+    }
+
     /// v2.4 두 행 모양으로 1행(머리글)부터 모든 행의 A~H(판정 없으면 A~G) 칸 (원본 【5-A】, 시험 기준).
     #[must_use]
     pub fn cells(&self) -> Vec<Vec<Cell>> {
@@ -453,7 +597,6 @@ impl RouteSheet {
     /// 교대 회차 뒤는 [`Span::Shift`], 차의 마지막 바퀴 뒤는 [`Span::End`](바퀴 수 미달 차는 [`Span::Short`]).
     #[must_use]
     pub fn trips(&self) -> Vec<Trip<'_>> {
-        let time = |r: &Record| NaiveDateTime::parse_from_str(&r.time, "%Y-%m-%d %H:%M:%S").ok();
         let gap = |a: &Record, b: &Record| match (time(a), time(b)) {
             (Some(a), Some(b)) => Span::Minutes((b - a).num_seconds() / 60),
             _ => Span::Unknown,

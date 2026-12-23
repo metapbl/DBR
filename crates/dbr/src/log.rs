@@ -20,6 +20,11 @@ use dbr_core::session::Update;
 /// 원본 `setMaximumBlockCount(3000)`
 pub const MAX_LINES: usize = 3000;
 
+/// 불법 횟수 (여객자동차법 바퀴, 근로기준법 근무) (D124)
+pub fn illegal_text((trips, shifts): (usize, usize)) -> String {
+    format!("불법: 여객자동차법 {trips}회 · 근로기준법 {shifts}건")
+}
+
 /// 알림 하나의 로그 줄들 (시각 없이). 확인 창으로 알리는 알림(`NotReady` 등)과 로그가 없는 알림은 빈 목록.
 /// `Skipped`의 반복 줄이기는 [`Log::update`]가 한다.
 #[must_use]
@@ -49,7 +54,7 @@ pub fn lines(update: &Update) -> Vec<String> {
         } => vec![
             format!("[파일] 완료 전환: {}", file_name(done)),
             match analysis {
-                Ok(count) => format!("[분석] 노선 분석 탭 추가 (불법 {count}회)"),
+                Ok(count) => format!("[분석] 노선 분석 탭 추가 ({})", illegal_text(*count)),
                 Err(e) => format!("[경고] 분석 실패: {e} → 완료 파일에는 원자료만 남습니다."),
             },
             format!("[파일] 실시간 기록파일 변경: {}", file_name(live)),
@@ -75,10 +80,10 @@ pub fn lines(update: &Update) -> Vec<String> {
         ],
         Update::Reanalyzed { src, result } => vec![match result {
             Ok(done) => format!(
-                "[분석] 다시 분석: {} → {} (불법 {}회)",
+                "[분석] 다시 분석: {} → {} ({})",
                 file_name(src),
                 file_name(&done.path),
-                done.analysis.as_ref().map_or(0, |n| *n)
+                illegal_text(done.analysis.as_ref().map_or((0, 0), |n| *n))
             ),
             Err(e) => format!("[경고] 다시 분석 실패: {}: {e}", file_name(src)),
         }],
@@ -377,7 +382,7 @@ mod tests {
             Update::Completed {
                 done: PathBuf::from("대진여객운행기록_20261208_완료.xlsx"),
                 live: PathBuf::from("대진여객운행기록_20261209_030000.xlsx"),
-                analysis: Ok(3),
+                analysis: Ok((3, 2)),
             },
             Update::CompleteFailed(std::io::Error::other("사용 중")),
             Update::Completed {
@@ -461,7 +466,7 @@ mod tests {
             all[20],
             [
                 "[파일] 완료 전환: 대진여객운행기록_20261208_완료.xlsx",
-                "[분석] 노선 분석 탭 추가 (불법 3회)",
+                "[분석] 노선 분석 탭 추가 (불법: 여객자동차법 3회 · 근로기준법 2건)",
                 "[파일] 실시간 기록파일 변경: 대진여객운행기록_20261209_030000.xlsx",
             ]
         );

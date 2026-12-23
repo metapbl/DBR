@@ -45,8 +45,8 @@ impl std::error::Error for SaveError {
 #[derive(Debug)]
 pub struct Done {
     pub path: PathBuf,
-    /// 노선 분석 탭의 불법 횟수. 분석이 실패하면 원자료 탭만 썼다
-    pub analysis: Result<usize, AnalyzeError>,
+    /// 노선 분석 탭의 불법 횟수 ([`Analysis::counts`]). 분석이 실패하면 원자료 탭만 썼다
+    pub analysis: Result<(usize, usize), AnalyzeError>,
 }
 
 /// 기록 파일 다시 분석이 실패한 까닭 (D105)
@@ -105,7 +105,7 @@ pub fn reanalyze<S: std::hash::BuildHasher>(
     .map_err(ReanalyzeError::Save)?;
     Ok(Done {
         path,
-        analysis: Ok(analysis.illegal),
+        analysis: Ok(analysis.counts()),
     })
 }
 
@@ -245,7 +245,7 @@ impl Recorder {
         self.saved = usize::MAX; // 새 실시간 파일은 기록이 없어도 만든다 (원본: 빈 오늘 시트)
         Ok(Some(Done {
             path: done,
-            analysis: analysis.map(|a| a.illegal),
+            analysis: analysis.map(|a| a.counts()),
         }))
     }
 

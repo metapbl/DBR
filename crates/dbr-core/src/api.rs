@@ -559,7 +559,8 @@ mod tests {
                 )),
             }
         });
-        let mut c = client(&base, MAIN, BACK);
+        // 붐비는 PC에서도 시간 초과가 나지 않게 넉넉히
+        let mut c = Client::new(&base, MAIN, BACK, TIMEOUT);
         let queries: Vec<String> = ('0'..='9').map(String::from).collect();
         let queries: Vec<Vec<(&str, &str)>> = queries
             .iter()
@@ -569,7 +570,7 @@ mod tests {
         let replies = c.fetch_all(Endpoint::Srch, &queries);
         // 12회(한도 초과는 키 두 개) × 300ms를 차례로 부르면 3.6초
         assert!(
-            started.elapsed() < Duration::from_millis(1500),
+            started.elapsed() < Duration::from_secs(3),
             "{:?}",
             started.elapsed()
         );

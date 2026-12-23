@@ -112,14 +112,14 @@ impl Status {
     /// 보일 글과 경고 여부: 다음 갱신 예정에서 60초를 넘기면 경고 (깨어남 판정과 같은 여유, D044)
     fn line(&self, now: NaiveDateTime) -> (String, bool) {
         let day = |t: NaiveDateTime| t.format("%Y-%m-%d %H:%M").to_string();
-        if !self.recording {
-            let text = self.start_at.map_or_else(
-                || "○ 기록 대기".to_owned(),
-                |t| format!("○ 시작 예약 {}", day(t)),
-            );
-            return (text, false);
-        }
         let (mut text, warn) = match self.refreshed {
+            _ if !self.recording => (
+                self.start_at.map_or_else(
+                    || "○ 기록 대기".to_owned(),
+                    |t| format!("○ 시작 예약 {}", day(t)),
+                ),
+                false,
+            ),
             None => ("● 기록 중 · 첫 갱신 기다리는 중".to_owned(), false),
             Some((at, next)) => {
                 let clock = at.format("%H:%M:%S");
@@ -290,7 +290,7 @@ enum Confirm {
     StopScheduled,
     Stop,
     /// 화면에 이전 기록이 있는데 시작 예약
-    ScheduleOver(NaiveDateTime),
+    ScheduleOver(dialogs::Booking),
     Quit,
 }
 
@@ -719,12 +719,14 @@ impl App {
             let start = dialog.start();
             match dialog.show(ctx) {
                 Outcome::Open => {}
-                Outcome::Ok(at) => {
+                Outcome::Ok(booking) => {
                     self.schedule_dialog = None;
                     if start && self.has_records() {
-                        self.confirm = Some(Confirm::ScheduleOver(at));
+                        self.confirm = Some(Confirm::ScheduleOver(booking));
+                    } else if start {
+                        self.schedule_start(booking);
                     } else {
-                        self.schedule(start, at);
+                        self.schedule_stop(booking.0);
                     }
                 }
                 Outcome::Close => self.schedule_dialog = None,
@@ -831,8 +833,7 @@ impl App {
     fn confirmed(&mut self, asked: Confirm, ctx: &egui::Context) {
         match asked {
             Confirm::CancelSchedule => {
-                self.start_at = None;
-                self.send(Command::ScheduleStart(None));
+                self.cancel_start();
                 self.note("[예약] 예약이 취소되고 기록을 시작합니다.");
                 self.start_record();
             }
@@ -848,7 +849,7 @@ impl App {
                 self.note("■ 기록을 중지합니다.");
                 self.send(Command::Stop);
             }
-            Confirm::ScheduleOver(at) => self.schedule(true, at),
+            Confirm::ScheduleOver(booking) => self.schedule_start(booking),
             Confirm::Quit => {
                 self.quitting = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -875,28 +876,45 @@ impl App {
         }
     }
 
-    /// 예약 등록 (원본 【6-44】【6-46】 `ok` 뒤)
-    fn schedule(&mut self, start: bool, at: NaiveDateTime) {
-        let ts = at.format("%Y-%m-%d %H:%M");
-        if start {
-            self.start_at = Some(at);
-            self.send(Command::ScheduleStart(Some(at)));
-            self.note(&format!(
-                "[예약] 기록 예약 완료 — {ts} 에 자동으로 기록을 시작합니다."
-            ));
+    /// 시작 예약 등록 (원본 【6-44】 `ok` 뒤). 중지 시각도 정했으면 함께 (D122)
+    fn schedule_start(&mut self, (at, until): dialogs::Booking) {
+        self.start_at = Some(at);
+        self.send(Command::ScheduleStart(Some(at)));
+        self.note(&format!(
+            "[예약] 기록 예약 완료 — {} 에 자동으로 기록을 시작합니다.",
+            at.format("%Y-%m-%d %H:%M")
+        ));
+        if let Some(until) = until {
+            self.schedule_stop(until);
         } else {
-            self.stop_at = Some(at);
-            self.send(Command::ScheduleStop(Some(at)));
-            self.note(&format!(
-                "[예약] 중지 예약 완료 — {ts} 에 자동으로 기록을 중지합니다."
-            ));
+            // 시작하지 못한 지난 예약의 중지 시각이 남아 있으면 푼다
+            self.stop_at = None;
+            self.send(Command::ScheduleStop(None));
         }
+    }
+
+    /// 중지 예약 등록 (원본 【6-46】 `ok` 뒤)
+    fn schedule_stop(&mut self, at: NaiveDateTime) {
+        self.stop_at = Some(at);
+        self.send(Command::ScheduleStop(Some(at)));
+        self.note(&format!(
+            "[예약] 중지 예약 완료 — {} 에 자동으로 기록을 중지합니다.",
+            at.format("%Y-%m-%d %H:%M")
+        ));
+    }
+
+    /// 시작 예약과 함께 정한 중지 예약을 푼다
+    fn cancel_start(&mut self) {
+        self.start_at = None;
+        self.stop_at = None;
+        self.send(Command::ScheduleStart(None));
+        self.send(Command::ScheduleStop(None));
     }
 
     /// [예약 기록 시작] 메뉴 4가지 (원본 【6-43】)
     fn schedule_menu(&mut self) {
-        if self.start_at.take().is_some() {
-            self.send(Command::ScheduleStart(None));
+        if self.start_at.is_some() {
+            self.cancel_start();
             self.note("[예약] 시작 예약이 취소되었습니다.");
         } else if self.recording() && self.stop_at.take().is_some() {
             self.send(Command::ScheduleStop(None));
@@ -1243,6 +1261,7 @@ impl App {
         }
         let ts = |t: NaiveDateTime| t.format("%Y-%m-%d %H:%M").to_string();
         let schedule = match (self.start_at, self.recording(), self.stop_at) {
+            (Some(t), _, Some(u)) => format!("예약 취소 ({} ~ {} 예약됨)", ts(t), ts(u)),
             (Some(t), ..) => format!("예약 취소 ({} 예약됨)", ts(t)),
             (None, true, Some(t)) => format!("예약 중지 취소 ({} 예약됨)", ts(t)),
             (None, true, None) => "예약 기록 중지".to_owned(),
@@ -1722,6 +1741,13 @@ fn record_table(ui: &mut Ui, id: &str, title: &str, rows: &[Row]) {
 }
 
 impl eframe::App for App {
+    /// 그리지 않는 일. 창을 최소화하면 `ui`는 멈추고 이것만 불린다: 로그 시각과 절전 방지가 늦지 않게 (D123)
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.log.check_file(Local::now().time());
+        self.handle_updates();
+        self.handle_vault();
+    }
+
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         if let Some(line) = self
             .diag
@@ -1730,9 +1756,6 @@ impl eframe::App for App {
         {
             self.note(&line);
         }
-        self.log.check_file(Local::now().time());
-        self.handle_updates();
-        self.handle_vault();
         // 창 닫기는 묻고 닫는다 (원본 【6-51】)
         if ui.input(|i| i.viewport().close_requested()) && !self.quitting {
             ui.ctx()
@@ -1849,9 +1872,9 @@ fn reanalyzed_text(src: &Path, result: &Result<Done, ReanalyzeError>) -> String 
     let name = |p: &Path| p.file_name().unwrap_or_default().display().to_string();
     match result {
         Ok(done) => format!(
-            "다시 분석한 파일을 만들었습니다.\n{} (불법 {}회)",
+            "다시 분석한 파일을 만들었습니다.\n{}\n{}",
             name(&done.path),
-            done.analysis.as_ref().map_or(0, |n| *n)
+            crate::log::illegal_text(done.analysis.as_ref().map_or((0, 0), |n| *n))
         ),
         Err(e) => format!("다시 분석하지 못했습니다.\n{}: {e}", name(src)),
     }
@@ -2498,6 +2521,14 @@ mod tests {
             ..idle
         };
         assert_eq!(booked.line(t(9, 0, 0)).0, "○ 시작 예약 2026-12-11 10:30");
+        let span = Status {
+            stop_at: Some(t(23, 0, 0)),
+            ..booked
+        };
+        assert_eq!(
+            span.line(t(9, 0, 0)).0,
+            "○ 시작 예약 2026-12-11 10:30 · 중지 예약 2026-12-11 23:00"
+        );
         let first = Status {
             recording: true,
             ..idle
