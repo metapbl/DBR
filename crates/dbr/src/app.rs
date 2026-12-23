@@ -104,6 +104,8 @@ struct Status {
     recording: bool,
     /// 마지막 갱신, 다음 갱신 예정
     refreshed: Option<(NaiveDateTime, NaiveDateTime)>,
+    /// 모든 노선의 조회가 멈췄으면 다시 조회할 시각
+    resume: Option<NaiveDateTime>,
     start_at: Option<NaiveDateTime>,
     stop_at: Option<NaiveDateTime>,
 }
@@ -129,6 +131,14 @@ impl Status {
                     (
                         format!("● 기록 중 · {minutes}분째 갱신 없음 (마지막 {clock})"),
                         true,
+                    )
+                } else if let Some(t) = self.resume {
+                    (
+                        format!(
+                            "● 기록 중 · 모든 노선 POS 정지 · {}에 다시 조회",
+                            t.format("%H:%M")
+                        ),
+                        false,
                     )
                 } else {
                     let left = (next - now).num_seconds().max(0);
@@ -207,6 +217,8 @@ pub struct App {
     records_w: f32,
     /// 기록 중 마지막 갱신과 다음 갱신 예정 (상태 줄, D083)
     refreshed: Option<(NaiveDateTime, NaiveDateTime)>,
+    /// 모든 노선의 조회가 멈췄으면 다시 조회할 시각 (상태 줄, D129)
+    resume: Option<NaiveDateTime>,
     /// 실행 시 자동 기록 시작이 아직 남았다 (첫 노선 준비 때 한 번, 원본 【6-28】)
     autostart: bool,
     /// 기록 중 OS 절전 방지 (D044). 놓으면 풀린다
@@ -401,7 +413,7 @@ impl App {
         );
         let (commands, rx) = mpsc::channel();
         let worker = Some(session.spawn(rx));
-        let app = Self {
+        Self {
             ctx,
             config_path,
             config,
@@ -437,6 +449,7 @@ impl App {
             start_at: None,
             stop_at: None,
             refreshed: None,
+            resume: None,
             records_w: RECORDS_W,
             autostart,
             awake: None,
@@ -446,13 +459,15 @@ impl App {
             licenses,
             adding: None,
             diag,
-        };
-        // 창을 띄운 뒤에 읽는다: macOS는 새 판에 키체인 암호를 묻고 답할 때까지 멈춘다 (D120)
-        app.in_background(|| {
+        }
+    }
+
+    /// 인증키를 창을 띄운 뒤에 읽는다: macOS는 새 판에 키체인 암호를 묻고 답할 때까지 멈춘다 (D120)
+    pub fn load_keys(&self) {
+        self.in_background(|| {
             let (keys, notice) = keys::load(&keys::Os);
             Vault::Loaded { keys, notice }
         });
-        app
     }
 
     fn load_routes(&mut self) {
@@ -561,7 +576,10 @@ impl App {
                     self.refreshed = None;
                     self.awake = None;
                 }
-                Update::Refreshed { at, next } => self.refreshed = Some((at, next)),
+                Update::Refreshed { at, next, resume } => {
+                    self.refreshed = Some((at, next));
+                    self.resume = resume;
+                }
                 Update::NotReady => {
                     self.notice = Some("노선 정보 초기화가 완료되지 않았습니다.".into());
                 }
@@ -1128,7 +1146,7 @@ impl App {
                         ui.add_space(4.0);
                         ui.weak(label);
                         for (id, name) in routes {
-                            self.route_row(ui, id, name, unlocked, w);
+                            self.route_row(ui, id, name, unlocked);
                         }
                     }
                 });
@@ -1140,7 +1158,7 @@ impl App {
 
     /// 노선 한 줄 (D085·D089): 체크한 노선은 속찬 점·굵은 이름, 안 한 노선은 빈 점·흐린 이름,
     /// 지금 지도로 보는 노선은 줄 전체 배경. 체크 상자·점·이름은 줄 가운데에 맞춘다
-    fn route_row(&mut self, ui: &mut Ui, id: &str, name: &str, unlocked: bool, panel_w: f32) {
+    fn route_row(&mut self, ui: &mut Ui, id: &str, name: &str, unlocked: bool) {
         let checked = self.config.selected.iter().any(|(i, _)| i == id);
         let on = checked && self.map_route.as_deref() == Some(name);
         let h = ui.spacing().interact_size.y;
@@ -1189,8 +1207,9 @@ impl App {
             } else {
                 RichText::new(name).color(weak)
             };
+            // 이름·대수는 좁아도 줄을 바꾸지 않는다: 잰 폭이 패널 폭에 따라 달라지면 안 된다
             let name_right = ui
-                .add(egui::Label::new(label).selectable(false))
+                .add(egui::Label::new(label).selectable(false).extend())
                 .rect
                 .right();
             if self.recording()
@@ -1199,14 +1218,22 @@ impl App {
             {
                 let count = ui
                     .with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.weak(format!("{}대", m.running()))
+                        let count = RichText::new(format!("{}대", m.running())).weak();
+                        ui.add(egui::Label::new(count).extend())
                     })
                     .inner
                     .rect;
-                // 줄 밖 여백은 패널 폭에서 줄 폭을 뺀 만큼
                 let content =
                     name_right - rect.left() + ui.spacing().item_spacing.x + count.width();
-                self.routes_need = self.routes_need.max(panel_w - rect.width() + content);
+                // 줄 밖 여백은 양식 값으로 더한다. 그려진 패널에서 재면 픽셀에 맞춘 오차가 되먹여 떨린다 (D129)
+                let margin = egui::Frame::side_top_panel(ui.style())
+                    .total_margin()
+                    .sum()
+                    .x;
+                let bar = ui.spacing().scroll.allocated_width();
+                let line = ui.visuals().widgets.noninteractive.bg_stroke.width.round();
+                let need = (margin + bar + line + content).ceil();
+                self.routes_need = self.routes_need.max(need);
             }
         });
         if !checked {
@@ -1383,6 +1410,7 @@ impl App {
             let status = Status {
                 recording: self.recording(),
                 refreshed: self.refreshed,
+                resume: self.resume,
                 start_at: self.start_at,
                 stop_at: self.stop_at,
             };
@@ -2221,6 +2249,70 @@ mod tests {
     }
 
     #[test]
+    fn app_routes_panel_width_is_steady_while_recording() {
+        // 폭을 픽셀에 맞춘 오차가 다음 화면의 폭에 되먹여 기록 중에 구분선이 떨렸다 (D129)
+        for (ppp, scale) in [(1.0, 1.0), (1.25, 1.0), (1.5, 1.15), (2.0, 1.5)] {
+            let ctx = egui::Context::default();
+            let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+            let dir = std::env::temp_dir();
+            let config = Config {
+                log_file: false,
+                selected: ["110B국민대(긴 이름)", "143"]
+                    .map(|n| (n.into(), n.into()))
+                    .to_vec(),
+                ..Config::default()
+            };
+            let mut app = App::new(&cc, dir.clone(), dir.join("없음.ini"), config, None, None);
+            ctx.all_styles_mut(|s| {
+                arche_sizes(s);
+                text_scale(s, scale);
+            });
+            app.keys.main = "시험".into();
+            app.loading_keys = false;
+            app.live = Some("시험.xlsx".into());
+            app.route_list = app.config.selected.clone();
+            for (id, name) in &app.config.selected {
+                let mut map = RouteMap::new(dbr_core::judge::Route::default());
+                map.update(HashMap::new(), vec![HashMap::new(); 17]);
+                app.route_types.insert(id.clone(), "3".into());
+                app.maps.insert(name.clone(), map);
+            }
+            let mut frame = eframe::Frame::_new_kittest();
+            let widths: Vec<f32> = (0..12)
+                .map(|_| {
+                    let mut input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1350.0, 800.0),
+                        )),
+                        ..Default::default()
+                    };
+                    input
+                        .viewports
+                        .entry(egui::ViewportId::ROOT)
+                        .or_default()
+                        .native_pixels_per_point = Some(ppp);
+                    let mut out = ctx.run_ui(input, |ui| {
+                        eframe::App::ui(&mut app, ui, &mut frame);
+                    });
+                    out.textures_delta.clear();
+                    app.routes_need
+                })
+                .collect();
+            assert!(
+                widths[4..]
+                    .iter()
+                    .all(|w| w.to_bits() == widths[4].to_bits()),
+                "{ppp} {scale}: {widths:?}"
+            );
+            assert!(
+                widths[4] > ROUTES_W * scale,
+                "넓혀야 하는 경우라야 시험이 된다"
+            );
+        }
+    }
+
+    #[test]
     fn app_routes_group_by_type() {
         // 간선·지선·마을 순, 종류를 모르면 기타로 맨 뒤, 묶음 안은 노선 목록 순서 (D085)
         let list: Vec<(String, String)> = [
@@ -2552,6 +2644,7 @@ mod tests {
         let idle = Status {
             recording: false,
             refreshed: None,
+            resume: None,
             start_at: None,
             stop_at: None,
         };
@@ -2586,6 +2679,23 @@ mod tests {
                     .to_owned(),
                 false
             )
+        );
+        // 모든 노선의 조회가 멈추면 빈 갱신을 세지 않고 다시 조회할 시각을 보인다 (D129)
+        let paused = Status {
+            resume: Some(t(23, 55, 0)),
+            stop_at: None,
+            ..running
+        };
+        assert_eq!(
+            paused.line(t(9, 0, 10)),
+            (
+                "● 기록 중 · 모든 노선 POS 정지 · 23:55에 다시 조회".to_owned(),
+                false
+            )
+        );
+        assert!(
+            paused.line(t(9, 3, 30)).1,
+            "작업 스레드가 멈추면 그래도 경고"
         );
         // 다음 갱신 예정에서 60초를 넘기면 경고 (깨어남 판정과 같은 여유, D044)
         assert!(!running.line(t(9, 1, 25)).1);

@@ -369,6 +369,17 @@ impl Judge {
             })
     }
 
+    /// 모든 노선의 위치 조회가 멈췄으면 가장 먼저 다시 조회할 시각 (D129).
+    #[must_use]
+    pub fn resume_at(&self) -> Option<NaiveDateTime> {
+        let until: Option<Vec<_>> = self
+            .routes
+            .iter()
+            .map(|r| self.suspend_until.get(&r.id).copied())
+            .collect();
+        until?.into_iter().min()
+    }
+
     /// 갱신 한 번 (원본 【6-34】). `now`: 이 갱신의 시각.
     pub fn step(&mut self, api: &mut Client, now: NaiveDateTime) -> Vec<Event> {
         if now.date() != self.last_date {

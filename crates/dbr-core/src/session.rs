@@ -128,10 +128,12 @@ pub enum Update {
         src: PathBuf,
         result: Result<Done, ReanalyzeError>,
     },
-    /// 기록 중 갱신 한 번을 마쳤다: 마친 시각, 다음 갱신 예정 (화면 상태 줄, D083)
+    /// 기록 중 갱신 한 번을 마쳤다: 마친 시각, 다음 갱신 예정 (화면 상태 줄, D083).
+    /// `resume`: 모든 노선의 조회가 멈췄으면 다시 조회할 시각 (D129)
     Refreshed {
         at: NaiveDateTime,
         next: NaiveDateTime,
+        resume: Option<NaiveDateTime>,
     },
 }
 
@@ -425,6 +427,7 @@ impl Session {
         self.send(Update::Refreshed {
             at: self.refreshed,
             next: self.due,
+            resume: self.judge.resume_at(),
         });
     }
 
