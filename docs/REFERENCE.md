@@ -90,6 +90,7 @@
 | T8 | CRLF인 `.rs`의 diff가 파일 전체로 잡힘 | `cargo fmt`가 고친 파일을 LF로 다시 씀 | fmt 뒤 고친 파일을 CRLF로 다시 쓰고 `file`로 확인 | 계획 2 작업 13 |
 | T9 | egui 메뉴에서 체크하면 메뉴가 닫히고, 꺼진 체크 상자가 안 보임 | 메뉴 기본값 `PopupCloseBehavior::CloseOnClick`, `menu_style`이 위젯 테두리(`bg_stroke`)를 지움 | 여러 번 고르는 메뉴는 `MenuConfig`에 `CloseOnClickOutside`, 체크 상자는 직접 그린다(`app::tick`, D075) | 계획 2 작업 13 |
 | T10 | macOS에서 켜진 앱을 `pgrep -f`로 못 찾음 (설치 스크립트가 켜진 앱을 막지 못함) | 찾는 말에 한글 경로가 들어 있음 | 영문 부분(`Contents/MacOS/DJ_Bus_Drive_Recorder`)만으로 찾는다 | 계획 3 작업 4 |
+| T11 | 창을 최소화하면 로그 파일의 시각이 늦고 절전 방지가 풀림 | eframe은 창이 최소화되면 `App::ui`를 부르지 않는다 | 그리지 않는 일(알림 처리, 로그 저장, 절전 방지)은 `App::logic`에 둔다 (D123) | 계획 3 작업 5 준비 |
 
 ## R§5 환경과 도구
 - Windows 11, pwsh 7, rustup·cargo·rustfmt 설치됨. Rust 1.100 (rust-toolchain.toml로 고정, 뼈대 작업)
