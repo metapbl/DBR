@@ -619,7 +619,7 @@ fn missing_arrival_filled_from_observation_is_judged() {
 
 #[test]
 fn stopped_observation_does_not_fill_arrival() {
-    // 기록 중지 때 위치는 도착이 아니다: 분석 탭은 시각 없는 누락 행·판정 불가 (D095 바꿈)
+    // 예전 파일의 기록 중지 때 위치는 도착이 아니다: 분석 탭은 시각 없는 누락 행·판정 불가 (D102)
     let records = vec![
         rec(&t("08:00"), "운행시작", "A (01001)"),
         rec(&t("10:00"), "운행시작", "A (01001)"),
