@@ -56,7 +56,7 @@ pub const MENU_RECORD: [&str; 4] = [
 pub const MENU_SETTINGS: [&str; 7] = [
     "인증키 입력",
     "갱신주기 입력",
-    "운행 횟수 · 교대 설정",
+    "운행 횟수 · 교대 설정 (휴식시간 부족 여부 판정용)",
     "엑셀 출처 표시 시트 추가",
     "실행 시 자동 기록 시작",
     "테마",
@@ -1168,6 +1168,9 @@ impl App {
                     ui.weak(self.no_routes_text());
                     return;
                 }
+                Panel::bottom("rules")
+                    .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 6)))
+                    .show(ui, |ui| self.rules_button(ui));
                 // 체크 상자만 잠근다: 기록 중에도 지도는 바꿔 본다
                 let unlocked = self.ready && !self.recording();
                 let list = self.route_list.clone();
@@ -1360,6 +1363,45 @@ impl App {
         }
     }
 
+    fn open_rules(&mut self) {
+        let names: Vec<String> = self
+            .config
+            .selected
+            .iter()
+            .map(|(_, n)| n.clone())
+            .collect();
+        self.rules_dialog = Some(RulesDialog::new(&names, &self.config.rules));
+    }
+
+    /// 체크한 노선 중 운행 횟수나 교대를 넣지 않은 노선 수
+    fn routes_without_rules(&self) -> usize {
+        let has = |name: &str| {
+            let mut rules = self.config.rules.iter();
+            rules.any(|(n, (trips, shift))| n == name && *trips > 0 && *shift > 0)
+        };
+        let selected = self.config.selected.iter();
+        selected.filter(|(_, name)| !has(name)).count()
+    }
+
+    /// 노선 목록 맨 아래: 운행 횟수·교대 창을 여는 단추와 넣지 않은 노선 수 (D133)
+    fn rules_button(&mut self, ui: &mut Ui) {
+        let button = egui::Button::new("운행 횟수 · 교대");
+        let button = button.min_size(egui::vec2(ui.available_width(), 0.0));
+        if ui
+            .add_enabled(!self.config.selected.is_empty(), button)
+            .on_hover_text("휴식시간이 부족했는지 판정하는 데 쓰는 값입니다")
+            .on_disabled_hover_text("위에서 노선을 먼저 체크하세요")
+            .clicked()
+        {
+            self.open_rules();
+        }
+        let missing = self.routes_without_rules();
+        if missing > 0 {
+            ui.label(RichText::new(format!("미입력 {missing}개")).small().weak())
+                .on_hover_text("두 횟수를 모두 넣은 노선만 바르게 판정합니다");
+        }
+    }
+
     fn settings_menu(&mut self, ui: &mut Ui) {
         if ui
             .add_enabled(!self.loading_keys, egui::Button::new(MENU_SETTINGS[0]))
@@ -1380,13 +1422,7 @@ impl App {
             )
             .on_disabled_hover_text("왼쪽 노선 목록에서 노선을 먼저 체크하세요");
         if rules.clicked() {
-            let names: Vec<String> = self
-                .config
-                .selected
-                .iter()
-                .map(|(_, n)| n.clone())
-                .collect();
-            self.rules_dialog = Some(RulesDialog::new(&names, &self.config.rules));
+            self.open_rules();
         }
         // 테마는 위 설정들과 같은 묶음 (D075)
         ui.menu_button(MENU_SETTINGS[5], |ui| {
@@ -2277,7 +2313,11 @@ mod tests {
             "실행 시 자동 기록 시작",
         ),
         ("[노선목록]", ROUTE_PANEL, ""),
-        ("[운행 횟수 · 교대 설정]", "설정", "운행 횟수 · 교대 설정"),
+        (
+            "[운행 횟수 · 교대 설정]",
+            "설정",
+            "운행 횟수 · 교대 설정 (휴식시간 부족 여부 판정용)",
+        ),
         ("[노선도 선택]", ROUTE_PANEL, ""),
         ("[테마] 라이트모드", "설정", "라이트모드"),
         ("[테마] 다크모드", "설정", "다크모드"),
@@ -2288,6 +2328,27 @@ mod tests {
             "프로그램 정보 보기",
         ),
     ];
+
+    #[test]
+    fn app_counts_checked_routes_without_rules() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let dir = std::env::temp_dir();
+        let config = Config {
+            log_file: false,
+            selected: ["143", "162", "1114"]
+                .map(|n| (n.into(), n.into()))
+                .to_vec(),
+            // 체크하지 않은 노선의 값은 세지 않고, 하나라도 0이면 넣지 않은 것과 같다
+            rules: vec![
+                ("143".into(), (4, 2)),
+                ("162".into(), (6, 0)),
+                ("1113".into(), (14, 7)),
+            ],
+            ..Config::default()
+        };
+        let app = App::new(&cc, dir.clone(), dir.join("없음.ini"), config, None, None);
+        assert_eq!(app.routes_without_rules(), 2);
+    }
 
     #[test]
     fn app_log_colors_warnings_and_errors() {

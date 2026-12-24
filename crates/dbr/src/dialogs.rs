@@ -213,17 +213,23 @@ pub fn check_schedule(
     Ok((at, until))
 }
 
-/// 운행 횟수·교대 검사: (노선, 하루 운행 횟수, 교대 회차), 0은 없음 (원본 【6-20-4】 `ok`)
+/// 운행 횟수·교대 검사: (노선, 하루 운행 횟수, 교대 회차), 0은 없음. 둘 다 넣거나 둘 다 없음 (원본 【6-20-4】 `ok`, D133)
 pub fn check_rules(rows: &[(String, usize, usize)]) -> Result<(), String> {
     for (name, trips, shift) in rows {
         if *shift > 0 && *trips == 0 {
             return Err(format!(
-                "[{name}] 교대를 넣으려면 하루 운행 횟수도 입력해주세요."
+                "[{name}] 교대 전 운행 횟수를 넣으려면 대당 1일 운행 횟수도 입력해주세요."
+            ));
+        }
+        // 교대가 없는 노선은 없다. 비워 두면 짧은 교대가 휴식 부족으로 불법이 된다 (D133)
+        if *trips > 0 && *shift == 0 {
+            return Err(format!(
+                "[{name}] 교대 전 운행 횟수도 넣거나, 둘 다 '없음'으로 두세요."
             ));
         }
         if *shift > 0 && shift >= trips {
             return Err(format!(
-                "[{name}] 교대 회차는 하루 운행 횟수보다 작아야 합니다."
+                "[{name}] 교대 전 운행 횟수는 대당 1일 운행 횟수보다 작아야 합니다."
             ));
         }
     }
@@ -586,40 +592,51 @@ impl RulesDialog {
         Self { rows, error: None }
     }
 
+    fn grid(&mut self, ui: &mut Ui) {
+        let none = |v: f64, _| {
+            if v < 0.5 {
+                "없음".to_owned()
+            } else {
+                format!("{v}")
+            }
+        };
+        Grid::new("rules_grid")
+            .striped(true)
+            .num_columns(3)
+            .spacing([24.0, 6.0])
+            // 세 칸이 창 폭을 채운다
+            .min_col_width((ui.available_width() - 48.0) / 3.0)
+            .show(ui, |ui| {
+                ui.label(bold("노선"));
+                ui.label(bold("대당 1일 운행 횟수"));
+                ui.label(bold("교대 전 운행 횟수"));
+                ui.end_row();
+                for (name, trips, shift) in &mut self.rows {
+                    ui.label(name.as_str());
+                    ui.add(DragValue::new(trips).range(0..=50).custom_formatter(none));
+                    ui.add(DragValue::new(shift).range(0..=50).custom_formatter(none));
+                    ui.end_row();
+                }
+            });
+    }
+
     pub fn show(&mut self, ctx: &egui::Context) -> Outcome<Vec<(String, usize, usize)>> {
         let mut pressed = None;
         let response = modal(ctx, "rules_dialog").show(ctx, |ui| {
             set_width(ui, 480.0);
-            if title_bar(ui, "운행 횟수 · 교대 설정") {
+            if title_bar(ui, "운행 횟수 · 교대 설정 (휴식시간 부족 여부 판정용)")
+            {
                 pressed = Some(false);
             }
-            ui.label("노선마다 하루 운행 횟수와 교대 시점(몇 회 운행 후 교대)을 입력하세요.");
-            ui.label("모르면 '없음'으로 두세요. 그 노선은 불법 판정을 하지 않습니다.");
-            ui.add_space(4.0);
-            let none = |v: f64, _| {
-                if v < 0.5 {
-                    "없음".to_owned()
-                } else {
-                    format!("{v}")
-                }
-            };
-            Grid::new("rules_grid")
-                .striped(true)
-                .num_columns(3)
-                .spacing([24.0, 6.0])
-                // 세 칸이 창 폭을 채운다
-                .min_col_width((ui.available_width() - 48.0) / 3.0)
+            // 글자가 크고 창이 작으면 제목과 단추를 남기고 가운데만 스크롤한다
+            let height = ui.ctx().content_rect().height() - 95.0 * crate::app::text_k(ui);
+            egui::ScrollArea::vertical()
+                .max_height(height)
+                .min_scrolled_height(height)
                 .show(ui, |ui| {
-                    ui.label(bold("노선"));
-                    ui.label(bold("하루 운행 횟수"));
-                    ui.label(bold("교대 (몇 회 운행 후)"));
-                    ui.end_row();
-                    for (name, trips, shift) in &mut self.rows {
-                        ui.label(name.as_str());
-                        ui.add(DragValue::new(trips).range(0..=50).custom_formatter(none));
-                        ui.add(DragValue::new(shift).range(0..=50).custom_formatter(none));
-                        ui.end_row();
-                    }
+                    rules_guide(ui);
+                    ui.add_space(8.0);
+                    self.grid(ui);
                 });
             error_line(ui, self.error.as_deref());
             pressed = ok_cancel(ui, "확인", "취소").or(pressed);
@@ -637,6 +654,36 @@ impl RulesDialog {
             None => Outcome::Open,
         }
     }
+}
+
+/// 운행 횟수·교대 창의 입력 안내. 낱말 중간에서 줄이 바뀌지 않게 짧은 줄로 나눈다.
+/// 모든 차의 횟수가 같은 노선만 판정한다 (D133)
+fn rules_guide(ui: &mut Ui) {
+    ui.label("버스 한 대를 기준으로 입력하세요.");
+    let guide = [
+        ("대당 1일 운행 횟수", "한 대가 하루에 도는 횟수 (예: 6)"),
+        (
+            "교대 전 운행 횟수",
+            "그중 교대하기 전까지 도는 횟수 (예: 3)",
+        ),
+        (
+            "둘 다 '없음'",
+            "1일 운행 횟수나 교대 전 운행 횟수가 순번마다 다른 노선\n(예: 평균 1일 5.3회 운행, 평균 2.8회 운행 후 교대)\n이런 노선은 판정하지 않고 시각만 기록합니다.",
+        ),
+    ];
+    Grid::new("rules_guide")
+        .num_columns(2)
+        .spacing([16.0, 2.0])
+        .show(ui, |ui| {
+            for (name, what) in guide {
+                // 줄마다 한 행: 이름이 설명의 첫 줄과 나란하다
+                for (i, line) in what.lines().enumerate() {
+                    ui.label(bold(if i == 0 { name } else { "" }));
+                    ui.label(line);
+                    ui.end_row();
+                }
+            }
+        });
 }
 
 /// 예·아니오 확인 창 (원본 `QMessageBox.question`, 기본은 아니오). `Some(true)`: 예
@@ -1319,7 +1366,7 @@ mod tests {
     }
 
     #[test]
-    fn dialogs_check_rules_like_original() {
+    fn dialogs_check_rules_needs_both_or_neither() {
         let r = |rows: &[(&str, usize, usize)]| {
             let rows: Vec<_> = rows
                 .iter()
@@ -1327,18 +1374,22 @@ mod tests {
                 .collect();
             check_rules(&rows)
         };
-        assert_eq!(r(&[("143", 6, 3), ("162", 0, 0), ("1162", 5, 0)]), Ok(()));
+        assert_eq!(r(&[("143", 6, 3), ("162", 0, 0)]), Ok(()));
+        assert_eq!(
+            r(&[("1162", 5, 0)]),
+            Err("[1162] 교대 전 운행 횟수도 넣거나, 둘 다 '없음'으로 두세요.".to_owned())
+        );
         assert_eq!(
             r(&[("143", 6, 3), ("162", 0, 2)]),
-            Err("[162] 교대를 넣으려면 하루 운행 횟수도 입력해주세요.".to_owned())
+            Err("[162] 교대 전 운행 횟수를 넣으려면 대당 1일 운행 횟수도 입력해주세요.".to_owned())
         );
         assert_eq!(
             r(&[("143", 6, 6)]),
-            Err("[143] 교대 회차는 하루 운행 횟수보다 작아야 합니다.".to_owned())
+            Err("[143] 교대 전 운행 횟수는 대당 1일 운행 횟수보다 작아야 합니다.".to_owned())
         );
         assert_eq!(
             r(&[("143", 4, 7)]),
-            Err("[143] 교대 회차는 하루 운행 횟수보다 작아야 합니다.".to_owned())
+            Err("[143] 교대 전 운행 횟수는 대당 1일 운행 횟수보다 작아야 합니다.".to_owned())
         );
     }
 
