@@ -35,6 +35,11 @@ use crate::log::Log;
 use crate::map::{self, Icons, RouteMap};
 use crate::theme::{self, System};
 
+/// 굵은 글자. egui의 `strong()`은 색만 바꾼다 (D132)
+pub fn bold(text: impl Into<String>) -> RichText {
+    RichText::new(text).family(FontFamily::Name("bold".into()))
+}
+
 /// 가장 작은 글자 크기: 9pt (96dpi에서 12px, F11)
 pub const MIN_TEXT: f32 = 12.0;
 /// 본문·단추 글자 크기 (OS 텍스트 크기 100%일 때)
@@ -81,7 +86,7 @@ const LOG_MIN_LINES: usize = 3;
 const CENTER_MIN: f32 = 600.0;
 const RECORDS_MIN: f32 = 360.0;
 /// 기록 표 처음 폭
-const RECORDS_W: f32 = 560.0;
+const RECORDS_W: f32 = 500.0;
 
 /// 기록 시작 때 안내 (D044·D088·D090): 막는 것과 못 막는 것, 그래서 하지 말 것
 const SLEEP_NOTE: &str = "(주의) 기록 중 자동 절전은 프로그램이 차단하지만, 노트북 덮개를 닫거나 직접 절전모드를 실행하면 그동안 기록되지 않습니다.";
@@ -317,9 +322,12 @@ impl Confirm {
             Self::PreviousRecords | Self::ScheduleOver(_) => ("이전 기록 있음", PREVIOUS),
             Self::StopScheduled => (
                 "중지 확인",
-                "중지 예약이 설정되어 있습니다.\n지금 바로 중지하면 예약이 취소됩니다.\n바로 중지하시겠습니까?",
+                "중지 예약이 설정되어 있습니다.\n지금 바로 중지하면 예약이 취소됩니다.\n도중에 중지하면 _완료 파일이 바로 생기지 않습니다.\n바로 중지하시겠습니까?",
             ),
-            Self::Stop => ("중지 확인", "정말 기록을 중지하시겠습니까?"),
+            Self::Stop => (
+                "중지 확인",
+                "정말 기록을 중지하시겠습니까?\n도중에 중지하면 _완료 파일이 바로 생기지 않습니다.\n분석이 필요하면 [기록] → [기록 파일 다시 분석…]을 쓰세요.",
+            ),
             Self::Quit => ("종료 확인", "프로그램을 종료하시겠습니까?"),
         }
     }
@@ -802,7 +810,9 @@ impl App {
                 ui.set_max_width(420.0 * text_k(ui));
                 let close = dialogs::title_bar(ui, "알림");
                 ui.label(text);
-                ui.add(dialogs::keyed("확인", "Enter")).clicked() || dialogs::enter(ui) || close
+                dialogs::button_row(ui, |ui| ui.add(dialogs::keyed("확인", "Enter")).clicked())
+                    || dialogs::enter(ui)
+                    || close
             });
             if response.inner || dialogs::cancelled(&response) {
                 self.notice = None;
@@ -1141,7 +1151,7 @@ impl App {
             .exact_size(w)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.strong("노선 목록");
+                    ui.label(bold("노선 목록"));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         // 접힐 방향과 글자 (D096)
                         if ui
@@ -1239,7 +1249,9 @@ impl App {
             {
                 let count = ui
                     .with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let count = RichText::new(format!("{}대", m.running())).weak();
+                        // 고른 줄의 파란 바탕에서는 흐린 글자의 대비가 모자란다
+                        let color = if on { text } else { weak };
+                        let count = RichText::new(format!("{}대", m.running())).color(color);
                         ui.add(egui::Label::new(count).extend())
                     })
                     .inner
@@ -1269,7 +1281,7 @@ impl App {
     fn route_cards(&mut self, ui: &mut Ui) {
         ui.add_space(ui.available_height() * 0.12);
         ui.vertical_centered(|ui| {
-            ui.label(RichText::new("기록할 노선을 고르세요").heading().strong());
+            ui.label(bold("기록할 노선을 고르세요").heading());
             ui.add_space(4.0);
             ui.label("노선을 누르면 체크되어 기록 대상이 되고 지도가 보입니다.");
         });
@@ -1281,7 +1293,7 @@ impl App {
         let unlocked = self.ready && !self.recording();
         let list = self.route_list.clone();
         for (label, routes) in route_groups(&list, &self.route_types) {
-            ui.strong(label);
+            ui.label(bold(label));
             ui.horizontal_wrapped(|ui| {
                 for (id, name) in routes {
                     let rtype = self.route_types.get(id).map_or("", String::as_str);
@@ -1426,7 +1438,26 @@ impl App {
 
     fn log_panel(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("  로그  ").strong());
+            ui.label(bold("  로그  "));
+            // 메뉴를 열지 않고 시작·중지 (D132)
+            let recording = self.recording();
+            let toggle = if recording {
+                "■ 기록 중지"
+            } else {
+                "▶ 기록 시작"
+            };
+            let shortcut = ui.ctx().format_shortcut(&RECORD_KEY);
+            if ui
+                .add_enabled(
+                    recording || (self.ready && self.has_key()),
+                    egui::Button::new(toggle).small(),
+                )
+                .on_hover_text(shortcut)
+                .on_disabled_hover_text("인증키를 넣고 노선 목록이 나오면 누를 수 있습니다")
+                .clicked()
+            {
+                self.toggle_record();
+            }
             // 상태 줄 (D083·D088): 로그 머리 줄, 경고면 경고색
             let status = Status {
                 recording: self.recording(),
@@ -1437,11 +1468,6 @@ impl App {
             };
             let (text, warn) = status.line(Local::now().naive_local());
             ui.add_space(8.0);
-            if warn {
-                ui.colored_label(ui.visuals().warn_fg_color, text);
-            } else {
-                ui.label(text);
-            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 // 접힐·펼칠 방향과 글자 (D096)
                 let fold = if self.log_open {
@@ -1452,18 +1478,33 @@ impl App {
                 if ui.small_button(RichText::new(fold).small()).clicked() {
                     self.log_open = !self.log_open;
                 }
-                if let Some(path) = self.live.clone() {
+                let live = self.live.clone();
+                if let Some(path) = &live {
                     ui.add_space(8.0);
                     if ui.small_button("폴더열기").clicked() {
-                        self.open(&path, true);
+                        self.open(path, true);
                     }
                     if ui.small_button("파일열기").clicked() {
-                        self.open(&path, false);
+                        self.open(path, false);
                     }
-                    // 머리말과 경로를 한 라벨로: 좁으면 함께 줄여 왼쪽 상태 글과 겹치지 않는다
-                    let text = format!("현재 기록 중인 파일 : {}", path.display());
-                    ui.add(egui::Label::new(text).truncate());
                 }
+                // 남은 자리는 상태 글이 먼저 쓰고, 그다음 파일 이름. 좁으면 줄여 서로 겹치지 않는다
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let color = if warn {
+                        ui.visuals().warn_fg_color
+                    } else {
+                        ui.visuals().text_color()
+                    };
+                    ui.add(egui::Label::new(RichText::new(text).color(color)).truncate());
+                    if let Some(path) = &live {
+                        // 이름만 보이고 전체 경로는 마우스를 올리면 (D132)
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add(egui::Label::new(format!("기록 파일: {name}")).truncate())
+                                .on_hover_text(path.display().to_string());
+                        });
+                    }
+                });
             });
         });
         if self.log_open {
@@ -1509,8 +1550,8 @@ pub fn table_row(
     texts: Vec<RichText>,
     header: bool,
     stripe: bool,
-) {
-    let (rect, _) =
+) -> egui::Response {
+    let (rect, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::hover());
     let painter = ui.painter();
     let line = ui.visuals().widgets.noninteractive.bg_stroke;
@@ -1544,6 +1585,7 @@ pub fn table_row(
     if header {
         painter.hline(rect.x_range(), rect.bottom(), line);
     }
+    response
 }
 
 /// Windows 11식 체크 상자(`round`면 라디오 단추): 꺼지면 흐린 테두리, 켜지면 강조색 채움에 흰 표시 (D075).
@@ -1578,6 +1620,12 @@ pub fn tick(ui: &mut Ui, on: bool, text: &str, round: bool) -> egui::Response {
         false,
     );
     let rgb = |c: theme::Rgb| Color32::from_rgb(c.r, c.g, c.b);
+    // 잠기면 강조색 대신 회색: 흐리게만 하면 체크했는지 안 보인다 (D132)
+    let (fill, mark_color) = if ui.is_enabled() {
+        (rgb(c.accent), rgb(c.on_accent))
+    } else {
+        (rgb(c.muted), visuals.panel_fill)
+    };
     let dim = |color: Color32| {
         if ui.is_enabled() {
             color
@@ -1590,7 +1638,11 @@ pub fn tick(ui: &mut Ui, on: bool, text: &str, round: bool) -> egui::Response {
         egui::Vec2::splat(box_w),
     )
     .round_to_pixels(ui.pixels_per_point());
-    let painter = ui.painter();
+    // 잠긴 칸은 egui가 통째로 흐리게 한다: 켜졌는지는 알아봐야 하므로 그대로 그린다
+    let mut painter = ui.painter().clone();
+    if on {
+        painter.set_opacity(1.0);
+    }
     let border = if response.hovered() {
         visuals.text_color()
     } else {
@@ -1606,10 +1658,10 @@ pub fn tick(ui: &mut Ui, on: bool, text: &str, round: bool) -> egui::Response {
             );
         }
         (false, true) => {
-            painter.rect_filled(icon, 3.0, dim(rgb(c.accent)));
+            painter.rect_filled(icon, 3.0, fill);
             let at = |x: f32, y: f32| icon.min + egui::vec2(x, y) * box_w;
             let mark = [at(0.22, 0.52), at(0.42, 0.71), at(0.78, 0.3)];
-            painter.line(mark.to_vec(), Stroke::new(1.8, dim(rgb(c.on_accent))));
+            painter.line(mark.to_vec(), Stroke::new(1.8, mark_color));
         }
         (true, false) => {
             painter.circle_stroke(
@@ -1619,8 +1671,8 @@ pub fn tick(ui: &mut Ui, on: bool, text: &str, round: bool) -> egui::Response {
             );
         }
         (true, true) => {
-            painter.circle_filled(icon.center(), box_w / 2.0, dim(rgb(c.accent)));
-            painter.circle_filled(icon.center(), box_w / 5.0, dim(rgb(c.on_accent)));
+            painter.circle_filled(icon.center(), box_w / 2.0, fill);
+            painter.circle_filled(icon.center(), box_w / 5.0, mark_color);
         }
     }
     let text_color = if ui.is_enabled() {
@@ -1698,6 +1750,17 @@ fn log_max_height(ui: &Ui) -> f32 {
     ui.available_height() - margin - map::min_height(ui)
 }
 
+/// 경고·오류 줄의 색
+fn log_color(line: &str, visuals: &egui::Visuals) -> Option<Color32> {
+    if line.contains("[오류]") {
+        Some(visuals.error_fg_color)
+    } else if line.contains("[경고]") {
+        Some(visuals.warn_fg_color)
+    } else {
+        None
+    }
+}
+
 /// 로그 줄. 다른 화면과 같은 글꼴, 마지막 줄이 창 아래 가장자리에 붙지 않게 아래 여백 (D091).
 fn log_lines(ui: &mut Ui, lines: &[&str]) {
     let row = ui.text_style_height(&TextStyle::Small);
@@ -1712,7 +1775,11 @@ fn log_lines(ui: &mut Ui, lines: &[&str]) {
         .stick_to_bottom(true)
         .show_rows(ui, row, lines.len(), |ui, range| {
             for line in &lines[range] {
-                ui.label(RichText::new(*line).small());
+                let text = RichText::new(*line).small();
+                ui.label(match log_color(line, ui.visuals()) {
+                    Some(color) => text.color(color),
+                    None => text,
+                });
             }
         });
     // 여백까지 내용으로 잡는다: 내용이 패널보다 작으면 egui가 줄어든 높이를 저장해
@@ -1745,11 +1812,7 @@ fn records_panel(ui: &mut Ui, wanted: &mut f32, add: impl FnOnce(&mut Ui)) -> f3
 fn loading_keys_card(ui: &mut Ui) {
     ui.add_space(ui.available_height() * 0.25);
     ui.vertical_centered(|ui| {
-        ui.label(
-            RichText::new("인증키를 불러오는 중입니다")
-                .heading()
-                .strong(),
-        );
+        ui.label(bold("인증키를 불러오는 중입니다").heading());
         if cfg!(target_os = "macos") {
             ui.add_space(6.0);
             ui.label("암호를 묻는 창이 뜨면 Mac 로그인 암호를 넣고 [항상 허용]을 누르세요.");
@@ -1762,7 +1825,7 @@ fn loading_keys_card(ui: &mut Ui) {
 fn no_key_card(ui: &mut Ui) -> bool {
     ui.add_space(ui.available_height() * 0.25);
     ui.vertical_centered(|ui| {
-        ui.label(RichText::new("인증키를 등록하세요").heading().strong());
+        ui.label(bold("인증키를 등록하세요").heading());
         ui.add_space(6.0);
         ui.label(
             "서울시 버스 API 인증키(공공데이터포털)가 있어야 노선을 불러오고 기록할 수 있습니다.",
@@ -1775,14 +1838,14 @@ fn no_key_card(ui: &mut Ui) -> bool {
 }
 
 fn record_table(ui: &mut Ui, id: &str, title: &str, rows: &[Row]) {
-    ui.strong(title);
+    ui.label(bold(title));
     ui.scope(|ui| {
         ui.style_mut().override_text_style = Some(TextStyle::Small);
         ui.spacing_mut().item_spacing.y = 0.0;
         let row_h = ui.text_style_height(&TextStyle::Small) + 6.0;
         let k = text_k(ui);
-        let widths = [130.0 * k, 72.0 * k, 86.0 * k];
-        let head = ["시각", "노선", "차량번호", "상태"].map(|t| RichText::new(t).strong());
+        let widths = [58.0 * k, 68.0 * k, 62.0 * k];
+        let head = ["시각", "노선", "차량번호", "상태"].map(bold);
         table_row(ui, row_h, &widths, head.to_vec(), true, false);
         if rows.is_empty() {
             ui.add_space(8.0);
@@ -1798,8 +1861,11 @@ fn record_table(ui: &mut Ui, id: &str, title: &str, rows: &[Row]) {
             .show_rows(ui, row_h, rows.len(), |ui, range| {
                 for i in range {
                     let r = &rows[i];
-                    let texts = [&r.time, &r.route, &r.car, &r.status].map(RichText::new);
-                    table_row(ui, row_h, &widths, texts.to_vec(), false, i % 2 == 1);
+                    // 시각만 보이고 날짜와 잘린 글은 마우스를 올리면 보인다 (D132)
+                    let time = r.time.rsplit(' ').next().unwrap_or_default();
+                    let texts = [time, &r.route, &r.car, &r.status].map(RichText::new);
+                    table_row(ui, row_h, &widths, texts.to_vec(), false, i % 2 == 1)
+                        .on_hover_text(format!("{} {} {}\n{}", r.time, r.route, r.car, r.status));
                 }
             });
     });
@@ -2222,6 +2288,20 @@ mod tests {
             "프로그램 정보 보기",
         ),
     ];
+
+    #[test]
+    fn app_log_colors_warnings_and_errors() {
+        let v = egui::Visuals::light();
+        assert_eq!(log_color("[21:18:07] ★ 143 70사1007", &v), None);
+        assert_eq!(
+            log_color("[21:18:07] [경고] 143 응답 오류", &v),
+            Some(v.warn_fg_color)
+        );
+        assert_eq!(
+            log_color("[21:18:07] [오류] 저장 실패", &v),
+            Some(v.error_fg_color)
+        );
+    }
 
     #[test]
     fn app_menus_cover_v1_60() {
