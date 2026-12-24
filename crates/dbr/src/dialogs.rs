@@ -9,7 +9,7 @@ use chrono::{Local, NaiveDate, NaiveDateTime};
 use dbr_core::api::{BASE_URL, Endpoint};
 use eframe::egui::{
     self, Align, Align2, Button, DragValue, Grid, Id, Key, Layout, Modal, ModalResponse, Rect,
-    Sense, TextEdit, TextStyle, Ui, Vec2,
+    Sense, TextEdit, TextStyle, Ui, UiBuilder, Vec2,
 };
 
 use crate::keys::{Keys, valid_key};
@@ -245,6 +245,11 @@ pub fn modal(ctx: &egui::Context, name: &str) -> Modal {
     let id = Id::unique(name);
     let offset = ctx.data(|d| d.get_temp::<Vec2>(offset_key(id)).unwrap_or_default());
     Modal::new(id).area(Modal::default_area(id).anchor(Align2::CENTER_CENTER, offset))
+}
+
+/// 다른 조작을 막는 대화상자가 떠 있는지
+pub fn modal_open(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.top_modal_layer().is_some())
 }
 
 /// 창이 옮겨진 양을 두는 곳 (창의 층 ID 기준)
@@ -953,58 +958,120 @@ fn manual_line(ui: &mut Ui, line: &str) {
     }
 }
 
-/// 사용 설명 창 (D116). `section`: 고른 항목. 닫으면 `false`
+/// 사용 설명의 한 항목
+fn manual_topic(ui: &mut Ui, lines: &[&str]) {
+    // 스크롤 칸은 바깥의 가로 배치를 물려받는다
+    ui.vertical(|ui| {
+        for line in lines {
+            manual_line(ui, line);
+        }
+    });
+}
+
+/// 가장 긴 항목의 높이. 글자 배치가 무거우므로 폭이나 글자 크기가 바뀔 때만 잰다
+fn manual_height(ui: &mut Ui, sections: &[(&str, Vec<&str>)], width: f32, k: f32) -> f32 {
+    let id = Id::unique("manual_height");
+    if let Some((w, scale, height)) = ui.data(|d| d.get_temp::<(f32, f32, f32)>(id))
+        && (w, scale) == (width, k)
+    {
+        return height;
+    }
+    let mut height = 0.0_f32;
+    for (name, lines) in sections {
+        let area = Rect::from_min_size(ui.cursor().min, Vec2::new(width, 0.0));
+        let builder = UiBuilder::new().id_salt(name).max_rect(area).invisible();
+        let mut hidden = ui.new_child(builder);
+        manual_topic(&mut hidden, lines);
+        height = height.max(hidden.min_rect().height());
+    }
+    // 처음 열 때의 크기 재기에서는 줄이 다르게 접힌다
+    if !ui.is_sizing_pass() {
+        ui.data_mut(|d| d.insert_temp(id, (width, k, height)));
+    }
+    height
+}
+
+/// 사용 설명 창 (D116). 본 화면을 막지 않는다 (D131). `section`: 고른 항목. 닫으면 `false`
 pub fn manual(ctx: &egui::Context, section: &mut usize) -> bool {
     let mut open = true;
-    let response = modal(ctx, "manual").show(ctx, |ui| {
-        let k = crate::app::text_k(ui);
-        let screen = ctx.content_rect();
-        ui.set_width((780.0 * k).min(screen.width() * 0.9));
-        if title_bar(ui, "사용 설명") {
-            open = false;
-        }
-        let sections = manual_sections();
-        let height = screen.height() * 0.7;
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(160.0 * k);
-                for (i, (name, _)) in sections.iter().enumerate() {
-                    if ui.selectable_label(*section == i, *name).clicked() {
-                        *section = i;
-                    }
-                }
-            });
-            egui::ScrollArea::vertical()
-                .id_salt(*section)
-                .auto_shrink(false)
-                .max_height(height)
-                .min_scrolled_height(height)
-                .show(ui, |ui| {
-                    // 마우스 없이도 넘길 수 있게
-                    for (key, way) in [(Key::PageDown, -0.9), (Key::PageUp, 0.9)] {
-                        if ui.input(|i| i.key_pressed(key)) {
-                            ui.scroll_with_delta(Vec2::new(0.0, height * way));
-                        }
-                    }
-                    // 스크롤 칸은 바깥의 가로 배치를 물려받는다
-                    ui.vertical(|ui| {
-                        for line in &sections[*section].1 {
-                            manual_line(ui, line);
-                        }
-                    });
+    let id = Id::unique("manual");
+    let offset = ctx.data(|d| d.get_temp::<Vec2>(offset_key(id)).unwrap_or_default());
+    let area = egui::Area::new(id).anchor(Align2::CENTER_CENTER, offset);
+    let opened = !ctx.memory(|m| m.areas().visible_last_frame(&area.layer()));
+    area.show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            let k = crate::app::text_k(ui);
+            let screen = ctx.content_rect();
+            ui.set_width((780.0 * k).min(screen.width() * 0.9));
+            if title_bar(ui, "사용 설명") {
+                open = false;
+            }
+            let sections = manual_sections();
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(160.0 * k);
+                    manual_topics(ui, &sections, section, opened);
                 });
-        });
-        ui.separator();
-        // 한 줄 높이로 묶는다: 남은 높이를 차지하면 앱 창을 줄여도 이 창이 줄지 않는다
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(keyed("닫기", "Esc")).clicked() {
-                    open = false;
-                }
+                let bar = ui.spacing().scroll.allocated_width();
+                let tallest = manual_height(ui, &sections, ui.available_width() - bar, k);
+                // 제목 줄과 [닫기] 줄의 몫을 뺀 화면 높이까지
+                let height = tallest.min(screen.height() - 120.0 * k);
+                egui::ScrollArea::vertical()
+                    .id_salt(*section)
+                    .auto_shrink(false)
+                    .max_height(height)
+                    .min_scrolled_height(height)
+                    .show(ui, |ui| {
+                        // 마우스 없이도 넘길 수 있게
+                        for (key, way) in [(Key::PageDown, -0.9), (Key::PageUp, 0.9)] {
+                            if !modal_open(ctx) && ui.input(|i| i.key_pressed(key)) {
+                                ui.scroll_with_delta(Vec2::new(0.0, height * way));
+                            }
+                        }
+                        manual_topic(ui, &sections[*section].1);
+                    });
+            });
+            ui.separator();
+            // 한 줄 높이로 묶는다: 남은 높이를 차지하면 앱 창을 줄여도 이 창이 줄지 않는다
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(keyed("닫기", "Esc")).clicked() {
+                        open = false;
+                    }
+                });
             });
         });
     });
-    open && !response.should_close()
+    open
+}
+
+/// 항목 목록. 위·아래 화살표로도 고른다. `opened`: 이번에 열려 고른 항목에 초점을 둔다
+fn manual_topics(ui: &mut Ui, sections: &[(&str, Vec<&str>)], section: &mut usize, opened: bool) {
+    let topics: Vec<_> = sections
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _))| ui.selectable_label(*section == i, *name))
+        .collect();
+    let mut pick = opened.then_some(*section);
+    for (i, topic) in topics.iter().enumerate() {
+        if topic.clicked() {
+            pick = Some(i);
+        }
+        if topic.has_focus() {
+            if ui.input(|i| i.key_pressed(Key::ArrowDown)) {
+                pick = Some((i + 1).min(topics.len() - 1));
+            }
+            if ui.input(|i| i.key_pressed(Key::ArrowUp)) {
+                pick = Some(i.saturating_sub(1));
+            }
+        }
+    }
+    if let Some(i) = pick {
+        *section = i;
+        // egui도 화살표로 초점을 옮기므로 그것은 막는다
+        ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        topics[i].request_focus();
+    }
 }
 
 /// 단축키 창 (F11). (단축키, 하는 일). 닫으면 `false`
@@ -1288,6 +1355,62 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// 사용 설명 창을 `screen` 크기 화면에 열고 `keys`를 차례로 누른다: 고른 항목, 창 자리
+    fn manual_after(screen: Vec2, keys: &[Key]) -> (usize, Rect) {
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        let regular = fonts.families[&egui::FontFamily::Proportional].clone();
+        let bold = egui::FontFamily::Name("bold".into());
+        fonts.families.insert(bold, regular);
+        ctx.set_fonts(fonts);
+        let mut section = 0;
+        for key in [None; 3]
+            .into_iter()
+            .chain(keys.iter().copied().map(Some))
+            .chain([None])
+        {
+            let events = key.map(|key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, screen)),
+                events: events.into_iter().collect(),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                assert!(manual(ui.ctx(), &mut section));
+                assert!(!modal_open(ui.ctx()));
+            });
+            out.textures_delta.clear();
+        }
+        let rect = ctx.memory(|m| m.area_rect(Id::unique("manual")));
+        (section, rect.expect("사용 설명 창"))
+    }
+
+    #[test]
+    fn dialogs_manual_arrows_pick_topics() {
+        let screen = Vec2::new(1100.0, 680.0);
+        let pick = |keys: &[Key]| manual_after(screen, keys).0;
+        assert_eq!(pick(&[]), 0);
+        assert_eq!(pick(&[Key::ArrowDown]), 1);
+        assert_eq!(pick(&[Key::ArrowDown, Key::ArrowDown, Key::ArrowUp]), 1);
+        assert_eq!(pick(&[Key::ArrowUp]), 0);
+        assert_eq!(pick(&[Key::ArrowDown; 20]), 7);
+    }
+
+    #[test]
+    fn dialogs_manual_fits_screen_and_longest_topic() {
+        let height = |h: f32| manual_after(Vec2::new(1100.0, h), &[]).1.height();
+        assert!(height(680.0) <= 680.0, "{}", height(680.0));
+        // 화면이 넉넉하면 가장 긴 항목까지만 커진다
+        assert!((height(3000.0) - height(4000.0)).abs() < 1.0);
+        assert!(height(3000.0) > height(400.0));
     }
 
     #[test]

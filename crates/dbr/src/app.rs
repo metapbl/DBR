@@ -227,6 +227,8 @@ pub struct App {
     quitting: bool,
     /// 열린 [도움말] 창
     help: Option<Help>,
+    /// 열린 사용 설명 창에서 고른 항목 (D116). 다른 창과 함께 떠 있을 수 있다 (D131)
+    manual: Option<usize>,
     /// 공공누리 마크 (프로그램 정보를 처음 열 때 만든다)
     kogl: Option<egui::TextureHandle>,
     /// 라이선스 전문 폴더 (실행 파일 폴더의 licenses)
@@ -283,8 +285,6 @@ impl Diag {
 
 /// [도움말] 창 (원본 【6-49】【6-50】, F11 단축키)
 enum Help {
-    /// 사용 설명에서 고른 항목 (D116)
-    Manual(usize),
     Shortcuts,
     /// 작업 스레드 답을 기다리면 `None`
     Api(Option<([u32; 5], [u32; 5])>),
@@ -455,6 +455,7 @@ impl App {
             awake: None,
             quitting: false,
             help: None,
+            manual: None,
             kogl: None,
             licenses,
             adding: None,
@@ -809,10 +810,30 @@ impl App {
         }
     }
 
+    /// 사용 설명 창의 F1과 Esc. 메뉴와 지도 말풍선보다 먼저 본다: Esc 한 번에 하나만 닫는다 (D131)
+    fn manual_keys(&mut self, ui: &Ui) {
+        if dialogs::modal_open(ui.ctx()) {
+            return;
+        }
+        if ui.input_mut(|i| i.consume_shortcut(&HELP_KEY)) {
+            self.manual.get_or_insert(0);
+        }
+        if self.manual.is_some()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.manual = None;
+        }
+    }
+
     fn help_dialog(&mut self, ctx: &egui::Context) {
+        if let Some(section) = &mut self.manual
+            && !dialogs::manual(ctx, section)
+        {
+            self.manual = None;
+        }
         let open = match &mut self.help {
             None => return,
-            Some(Help::Manual(section)) => dialogs::manual(ctx, section),
             Some(Help::Shortcuts) => {
                 let keys = [
                     (ctx.format_shortcut(&HELP_KEY), "사용 설명"),
@@ -1076,7 +1097,7 @@ impl App {
                     .add(egui::Button::new(MENU_HELP[3]).shortcut_text(shortcut))
                     .clicked()
                 {
-                    self.help = Some(Help::Manual(0));
+                    self.manual.get_or_insert(0);
                 }
                 if ui.button(MENU_HELP[0]).clicked() {
                     self.help = Some(Help::Shortcuts);
@@ -1811,9 +1832,7 @@ impl eframe::App for App {
         {
             self.toggle_record();
         }
-        if ui.input_mut(|i| i.consume_shortcut(&HELP_KEY)) && self.help.is_none() {
-            self.help = Some(Help::Manual(0));
-        }
+        self.manual_keys(ui);
         if ui.input_mut(|i| i.consume_shortcut(&FOLDER_KEY))
             && let Some(path) = self.live.clone()
         {
