@@ -8,7 +8,9 @@ use calamine::{Data, FillPattern, Reader, Xlsx, open_workbook};
 use chrono::NaiveDateTime;
 use dbr_core::analyze::RouteRules;
 use dbr_core::record::{Recorder, reanalyze};
-use dbr_core::xlsx::{CRITERIA_SHEET, Record, SOURCE_SHEET, Source, column_widths, read_done};
+use dbr_core::xlsx::{
+    CRITERIA_SHEET, INFO_SHEET, Record, SOURCE_SHEET, Source, column_widths, read_done,
+};
 
 /// `tools/make_live_golden.py`의 `RECORDS`와 같다.
 const RECORDS: [[&str; 5]; 4] = [
@@ -165,24 +167,16 @@ fn record_rollover_matches_python() {
         rec.live_path(),
         dir.join("대진여객운행기록_20261209_100005.xlsx")
     );
-    // 원자료 탭은 파이썬판 완료 파일의 날짜 시트와 같고 이름만 다르다, 앞에 노선 분석 탭·맨 뒤 출처 (D092, D101)
+    // 원자료 탭은 파이썬판 완료 파일의 날짜 시트와 같고 이름만 다르다, 앞에 노선 분석 탭·맨 뒤 출처와 판정 기준 (D092, D135)
     let mut got = sheets(&done);
     let tabs: Vec<&str> = got.iter().map(|s| s.0.as_str()).collect();
     assert_eq!(
         tabs,
-        [
-            "143",
-            "1113",
-            "2026-12-08 전체데이터(시간순)",
-            CRITERIA_SHEET,
-            SOURCE_SHEET
-        ]
+        ["143", "1113", "2026-12-08 전체데이터(시간순)", INFO_SHEET]
     );
-    got.drain(..2);
-    got.retain(|s| s.0 != CRITERIA_SHEET);
-    got.reverse();
-    got[1].0 = "2026-12-08".into();
-    assert_eq!(got, sheets(&fixture("live/done.xlsx")));
+    let mut raw = got.remove(2);
+    raw.0 = "2026-12-08".into();
+    assert_eq!(raw, sheets(&fixture("live/done.xlsx"))[1]);
     assert_eq!(
         sheets(rec.live_path()),
         sheets(&fixture("live/live_empty.xlsx"))
@@ -392,21 +386,16 @@ fn record_rollover_writes_one_day_file() {
     rec.save(at("2026-12-09 02:00:00")).unwrap();
     let live = rec.live_path().to_owned();
     rec.push(record(RECORDS[3]));
-    let rules: RouteRules = [("143", (1, 0))].map(|(r, v)| (r.to_owned(), v)).into();
+    let rules: RouteRules = [("143", (1, 1))].map(|(r, v)| (r.to_owned(), v)).into();
     let done = rec
         .rollover(at("2026-12-09 03:00:30"), &rules)
         .unwrap()
         .unwrap();
-    assert_eq!(done.analysis.unwrap(), (0, 0));
+    // 04:10~22:30을 쉬지 않고 한 바퀴: 근로기준법 불법 1
+    assert_eq!(done.analysis.unwrap(), (0, 1));
     assert_eq!(
         names(&done.path),
-        [
-            "143",
-            "1113",
-            "2026-12-08 전체데이터(시간순)",
-            CRITERIA_SHEET,
-            SOURCE_SHEET
-        ]
+        ["143", "1113", "2026-12-08 전체데이터(시간순)", INFO_SHEET]
     );
     // 분석 탭은 기록으로 읽지 않는다
     assert_eq!(read_done(&done.path).unwrap().0.len(), 3);
@@ -416,15 +405,25 @@ fn record_rollover_writes_one_day_file() {
         1,
         "임시·옮긴 파일이 남으면 안 된다"
     );
-    let source_rows = |p: &Path| {
-        sheets(p)
-            .into_iter()
-            .find(|(n, ..)| n == SOURCE_SHEET)
-            .unwrap()
+    // 한 탭에 왼쪽 출처·유의사항, 오른쪽 판정 기준 (D135). 수집 대상은 선택 노선이 아니라 이 파일에 기록된 노선 (D136)
+    let info = sheets(&done.path).pop().unwrap().1;
+    let find = |col: usize, name: &str| {
+        let row = info.iter().position(|r| r[col] == name);
+        row.unwrap_or_else(|| panic!("{name} 없음"))
     };
+    assert_eq!(info[0][0], INFO_SHEET);
     assert_eq!(
-        source_rows(&done.path),
-        source_rows(&fixture("live/live.xlsx"))
+        info[find(0, "제공처")][1],
+        "공공데이터포털  https://www.data.go.kr"
+    );
+    assert_eq!(
+        info[find(0, "수집 대상")][1],
+        "대진여객 기록 노선 2개 (143·1113)"
+    );
+    assert!(find(0, "■ 출처 표시") < find(0, "■ 수집 방법"));
+    assert!(find(0, "■ 수집 방법") < find(0, "■ 유의사항"));
+    assert!(
+        find(3, "■ 여객자동차운수사업법 판정 (바퀴마다)") < find(3, "■ 근로기준법 판정 (근무마다)")
     );
     // 오늘 기록은 새 실시간 파일로
     rec.save(at("2026-12-09 03:00:30")).unwrap();
@@ -440,7 +439,7 @@ fn record_rollover_analysis_failure_keeps_raw_tabs() {
         rec.push(record(*r));
     }
     rec.save(at("2026-12-09 02:00:00")).unwrap();
-    let rules: RouteRules = [("143", (0, 0)), ("1113", (0, 0))]
+    let rules: RouteRules = [("143", (0, 1)), ("1113", (0, 1))]
         .map(|(r, v)| (r.to_owned(), v))
         .into();
     let done = rec

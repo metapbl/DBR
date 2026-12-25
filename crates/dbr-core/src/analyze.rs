@@ -9,7 +9,7 @@ use chrono::{NaiveDate, NaiveDateTime};
 use crate::day::business_day_of;
 use crate::xlsx::{DATA_COLS, Record, RouteInfo};
 
-/// 노선 → (하루 운행 횟수, 교대 회차 0=없음). ini `[route_rules]`와 같은 값. 없는 노선은 불법 판정을 하지 않는다.
+/// 노선 → (하루 운행 횟수, 교대 회차 0=없음). ini `[route_rules]`와 같은 값. 없거나 교대 회차가 0인 노선은 불법 판정을 하지 않는다 (D133, D136).
 pub type RouteRules = HashMap<String, (usize, usize)>;
 
 /// 출발 기록이 없는 바퀴의 운행시작 행 A열 (D093)
@@ -40,7 +40,7 @@ pub struct RouteSheet {
     pub rows: Vec<Record>,
     /// 교대가 되는 차량 내 행 번호 (교대 회차×2+1)
     pub limit: Option<usize>,
-    /// 불법 판정(H열)을 하는가 — 운행 횟수 기준이 있는 노선
+    /// 불법 판정(H열)을 하는가 — 운행 횟수와 교대 회차가 모두 있는 노선 (D136)
     pub judge: bool,
     /// 바퀴 수 미달 차량번호
     pub short_cars: HashSet<String>,
@@ -284,12 +284,10 @@ pub fn analyze(
     observed: &[Record],
     rules: &RouteRules,
 ) -> Result<Analysis, AnalyzeError> {
-    let trip = |route: &str| rules.get(route).map(|&(t, _)| (t * 2, t));
-    let limit = |route: &str| {
-        rules
-            .get(route)
-            .and_then(|&(_, s)| (s != 0).then_some(s * 2 + 1))
-    };
+    // 교대 회차를 모르면 교대하는 사이와 휴식을 가릴 수 없어 두 법 모두 판정하지 않는다 (D136, v2.4와 다름)
+    let rule = |route: &str| rules.get(route).filter(|&&(_, s)| s != 0);
+    let trip = |route: &str| rule(route).map(|&(t, _)| (t * 2, t));
+    let limit = |route: &str| rule(route).map(|&(_, s)| s * 2 + 1);
 
     let mut rows = car_rows(records, observed)?;
 
@@ -441,7 +439,7 @@ fn days(rows: &[(Option<NaiveDateTime>, Record)]) -> Option<(NaiveDate, NaiveDat
 }
 
 /// 노선 탭 순서: 앞자리 숫자 크기순(110A → 143 → 1020 …), 숫자가 없으면 뒤로.
-fn route_sort_key(route: &str) -> (bool, u64, String) {
+pub(crate) fn route_sort_key(route: &str) -> (bool, u64, String) {
     let digits = route.len() - route.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     let num = route[..digits].parse().unwrap_or(u64::MAX);
     (

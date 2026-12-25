@@ -485,7 +485,9 @@ fn trip_tab_has_date_route_info_and_one_row_per_trip() {
     assert_eq!(grid[5][1], txt("오전"));
     assert_eq!(grid[7][1], txt("오후"));
     let (_, basis) = sheets.iter().find(|(n, _)| n == CRITERIA_SHEET).unwrap();
-    assert_eq!(basis[0][0], txt("■ 여객자동차운수사업법 판정 (바퀴마다)"));
+    assert_eq!(basis[0][0], txt(CRITERIA_SHEET));
+    assert_eq!(basis[2][0], txt("■ 유의사항"));
+    assert_eq!(basis[2][3], txt("■ 운행 시작ㆍ운행 종료 판정 방법 및 한계"));
     // 6행 = 첫 바퀴: 정류소 글자, 운행 수식은 같은 행 도착−출발
     assert_eq!(grid[5][3], txt(&first.start.stop));
     assert_eq!(grid[5][5], txt(&first.end.stop));
@@ -565,9 +567,16 @@ fn shifts_judge_working_time_by_driving_only() {
         [shift(Part::Am, 60), shift(Part::Pm, 30)]
     );
     assert_eq!(a.counts(), (0, 1));
-    // 교대 회차가 없으면 한 사람의 근무를 알 수 없어 판정하지 않는다
-    let a = analyze(records.clone(), &[], &split(0)).unwrap();
+    // 교대 회차가 없으면 교대하는 사이를 휴식과 가릴 수 없어 두 법 모두 판정하지 않는다 (D136)
+    let mut tight = records.clone();
+    "2026-12-17 23:55:00".clone_into(&mut tight[11].time);
+    "2026-12-17 20:50:00".clone_into(&mut tight[10].time);
+    let a = analyze(tight.clone(), &[], &split(3)).unwrap();
+    assert_eq!(a.counts().0, 1, "5분 휴식");
+    let a = analyze(tight, &[], &split(0)).unwrap();
+    assert!(!a.sheets[0].judge && a.sheets[0].trips().iter().all(|t| t.verdict.is_none()));
     assert_eq!(a.sheets[0].shifts(), [] as [Shift; 0]);
+    assert_eq!(a.counts(), (0, 0));
     // 시각이 빠진 근무는 빈칸
     let mut lost = records;
     lost.remove(1);
@@ -643,8 +652,9 @@ fn rec(time: &str, kind: &str, stop: &str) -> dbr_core::xlsx::Record {
     }
 }
 
+/// 교대는 마지막 바퀴 뒤라 어느 휴식에도 걸리지 않는다
 fn rules(trips: usize) -> RouteRules {
-    [("R".to_owned(), (trips, 0))].into()
+    [("R".to_owned(), (trips, trips))].into()
 }
 
 /// (A, B, C) 열, G·H 칸, 불법 횟수
@@ -700,11 +710,15 @@ fn missing_arrival_without_observation_cannot_be_judged() {
     );
     assert_eq!(
         gh[0][0],
-        Cell::Formula(r#"IF(E3<>E2, "운행 끝", "확인 불가")"#.into())
+        Cell::Formula(
+            r#"IF(COUNTIF($E$2:E3, E3)=5, "교대", IF(E3<>E2, "운행 끝", "확인 불가"))"#.into()
+        )
     );
     assert_eq!(
         gh[1][0],
-        Cell::Formula(r#"IF(E4<>E3, "운행 끝", "확인 불가")"#.into())
+        Cell::Formula(
+            r#"IF(COUNTIF($E$2:E4, E4)=5, "교대", IF(E4<>E3, "운행 끝", "확인 불가"))"#.into()
+        )
     );
     let Cell::Formula(h) = &gh[1][1] else {
         panic!()
@@ -712,7 +726,10 @@ fn missing_arrival_without_observation_cannot_be_judged() {
     assert!(h.contains(r#"IF(G3="확인 불가", "판정 불가""#), "{h}");
     assert_eq!(
         gh[2][0],
-        Cell::Formula(r#"IF(E5<>E4, "운행 끝", INT((A5-A4)*1440))"#.into())
+        Cell::Formula(
+            r#"IF(COUNTIF($E$2:E5, E5)=5, "교대", IF(E5<>E4, "운행 끝", INT((A5-A4)*1440)))"#
+                .into()
+        )
     );
     assert_eq!(illegal, 0);
 }
@@ -737,7 +754,10 @@ fn missing_arrival_filled_from_observation_is_judged() {
     );
     assert_eq!(
         gh[1][0],
-        Cell::Formula(r#"IF(E4<>E3, "운행 끝", INT((A4-A3)*1440))"#.into())
+        Cell::Formula(
+            r#"IF(COUNTIF($E$2:E4, E4)=5, "교대", IF(E4<>E3, "운행 끝", INT((A4-A3)*1440)))"#
+                .into()
+        )
     );
     let Cell::Formula(h) = &gh[1][1] else {
         panic!()
