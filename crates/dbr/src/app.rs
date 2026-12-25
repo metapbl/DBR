@@ -89,7 +89,7 @@ const RECORDS_MIN: f32 = 360.0;
 const RECORDS_W: f32 = 500.0;
 
 /// 기록 시작 때 안내 (D044·D088·D090): 막는 것과 못 막는 것, 그래서 하지 말 것
-const SLEEP_NOTE: &str = "(주의) 기록 중 자동 절전은 프로그램이 차단하지만, 노트북 덮개를 닫거나 직접 절전모드를 실행하면 그동안 기록되지 않습니다.";
+const SLEEP_NOTE: &str = "(주의) 기록 중이거나 예약을 기다리는 동안 자동 절전은 프로그램이 차단하지만, 노트북 덮개를 닫거나 직접 절전모드를 실행하면 그동안 기록되지 않습니다.";
 
 const RECORD_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::R);
 const FOLDER_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
@@ -226,7 +226,7 @@ pub struct App {
     resume: Option<NaiveDateTime>,
     /// 실행 시 자동 기록 시작이 아직 남았다 (첫 노선 준비 때 한 번, 원본 【6-28】)
     autostart: bool,
-    /// 기록 중 OS 절전 방지 (D044). 놓으면 풀린다
+    /// 기록 중(D044)과 시작 예약 대기 중(D138) OS 절전 방지. 놓으면 풀린다
     awake: Option<keepawake::KeepAwake>,
     /// 종료를 확인했다 (다음 닫기 요청은 그대로 닫는다)
     quitting: bool,
@@ -589,15 +589,10 @@ impl App {
                     self.refreshed = Some((at, next));
                     self.resume = resume;
                 }
-                Update::NotReady => {
-                    self.notice = Some("노선 정보 초기화가 완료되지 않았습니다.".into());
-                }
-                Update::NoRoutes => {
-                    self.notice = Some(
-                        "선택된 노선이 없습니다. 왼쪽 노선 목록에서 노선을 체크하세요.".into(),
-                    );
-                }
-                Update::StartFailed(e) => self.notice = Some(format!("엑셀 파일 생성 실패: {e}")),
+                Update::NotReady => self.not_started("노선 정보 초기화가 완료되지 않았습니다."),
+                Update::NoRoutes => self
+                    .not_started("선택된 노선이 없습니다. 왼쪽 노선 목록에서 노선을 체크하세요."),
+                Update::StartFailed(e) => self.not_started(&format!("엑셀 파일 생성 실패: {e}")),
                 Update::ScheduleReached { start, applied } => {
                     if start {
                         self.start_at = None;
@@ -632,6 +627,12 @@ impl App {
                 | Update::KeysChecked { .. } => {}
             }
         }
+    }
+
+    /// 기록을 시작하지 못함: 예약 때 건 절전 방지를 푼다 (D138)
+    fn not_started(&mut self, notice: &str) {
+        self.awake = None;
+        self.notice = Some(notice.to_owned());
     }
 
     /// 기록이 시작됨 ([기록 시작], 예약, 자동 시작)
@@ -956,6 +957,7 @@ impl App {
             self.stop_at = None;
             self.send(Command::ScheduleStop(None));
         }
+        self.keep_awake();
     }
 
     /// 중지 예약 등록 (원본 【6-46】 `ok` 뒤)
@@ -972,6 +974,7 @@ impl App {
     fn cancel_start(&mut self) {
         self.start_at = None;
         self.stop_at = None;
+        self.awake = None;
         self.send(Command::ScheduleStart(None));
         self.send(Command::ScheduleStop(None));
     }
@@ -1023,9 +1026,13 @@ impl App {
         self.send(Command::Start);
     }
 
-    /// 기록 중 절전 방지 (D044): 화면은 꺼져도 되고 유휴 절전만 막는다.
+    /// 기록 중과 시작 예약 대기 중 절전 방지 (D044, D138): 화면은 꺼져도 되고 유휴 절전만 막는다.
     /// Windows는 부른 스레드에 걸리므로 화면 스레드에서 걸고 푼다.
     fn keep_awake(&mut self) {
+        // 예약 때 건 것을 기록까지 이어 쓴다. 겹쳐 걸면 먼저 것을 놓을 때 둘 다 풀린다
+        if self.awake.is_some() {
+            return;
+        }
         match keepawake::Builder::default()
             .idle(true)
             .reason("버스 운행 기록 중")
