@@ -1,4 +1,4 @@
-//! 대진여객 버스 운행기록 수집 프로그램 (Rust판) 실행 파일.
+//! `DBR` — 대진여객 버스 운행기록 수집 프로그램 (Rust판) 실행 파일.
 
 // release는 Windows 창 프로그램: 콘솔 창을 같이 띄우지 않는다. debug는 오류 메시지를 보려고 콘솔을 둔다
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -19,10 +19,7 @@ use dbr_core::config::Config;
 fn main() -> eframe::Result {
     // 진단: 환경 변수 DBR_DIAG가 있으면 실행부터의 시간과 느린 화면을 로그에 남긴다 (D054)
     let diag = std::env::var_os("DBR_DIAG").map(|_| app::Diag::new(Instant::now()));
-    let title = format!(
-        "대진여객 버스 운행기록 수집 프로그램 v{}",
-        env!("CARGO_PKG_VERSION")
-    );
+    let title = format!("DBR v{}", env!("CARGO_PKG_VERSION"));
     let dir = program_dir();
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title(&title)

@@ -5,7 +5,8 @@
 
 use dbr_core::api::KeyCheck;
 
-/// OS 보관소의 서비스 이름. 사용자 이름 자리에 "main"·"back"
+/// OS 보관소의 서비스 이름. 사용자 이름 자리에 "main"·"back".
+/// 프로그램 이름(`DBR`)과 다르지만 바꾸지 않는다: 바꾸면 저장한 인증키를 못 찾는다 (D137)
 const SERVICE: &str = "DJ_Bus_Drive_Recorder";
 const MAIN: &str = "main";
 const BACK: &str = "back";

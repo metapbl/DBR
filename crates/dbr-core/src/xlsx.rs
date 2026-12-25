@@ -71,7 +71,7 @@ pub const CRITERIA_SHEET: &str = "판정 기준";
 /// 출처 시트에 넣는 값 (원본 【6-40】 `_write_source_sheet`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
-    /// "수집 프로그램" 칸, 예: `DJ_Bus_Drive_Recorder v2.0.0`
+    /// "수집 프로그램" 칸, 예: `DBR v2.0.0`
     pub program: String,
     /// 선택 노선 이름들 (표시 순서)
     pub routes: Vec<String>,

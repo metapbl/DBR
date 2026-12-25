@@ -60,31 +60,31 @@ jobs:
 
       - name: 앱이 10초 동안 꺼지지 않는지, 화면 캡처
         run: |
-          app="$HOME/대진여객 운행기록/대진여객 운행기록.app"
+          app="$HOME/DBR/DBR.app"
           sleep 10
           screencapture -x "$RUNNER_TEMP/screen.png"
-          pgrep -fl Contents/MacOS/DJ_Bus_Drive_Recorder
+          pgrep -fl Contents/MacOS/DBR
           codesign --verify --strict "$app"
           plutil -lint "$app/Contents/Info.plist"
           file "$app/Contents/MacOS/"*
-          ls -lA "$HOME/대진여객 운행기록"
+          ls -lA "$HOME/DBR"
           ls -l /System/Library/Fonts/SFNS.ttf /System/Library/Fonts/AppleSDGothicNeo.ttc
 
       - name: 켜져 있으면 막고, 끄면 다시 설치되고, 기록은 남는지
         run: |
-          dir="$HOME/대진여객 운행기록"
+          dir="$HOME/DBR"
           echo 기록 >"$dir/시험기록.xlsx"
           if curl -fsSL "$RAW" | DBR_REF="$GITHUB_SHA" /bin/bash; then
             echo "켜져 있는데 설치됨"; exit 1
           fi
-          pkill -f Contents/MacOS/DJ_Bus_Drive_Recorder
+          pkill -f Contents/MacOS/DBR
           sleep 3
           # 이전 판이 저장한 키를 새 판이 만난 상태: 새 앱을 허용하지 않은 가짜 키를 넣어 둔다
           security add-generic-password -s DJ_Bus_Drive_Recorder -a main -w "$(printf 'a%.0s' {1..64})" -T /usr/bin/true
           curl -fsSL "$RAW" | DBR_REF="$GITHUB_SHA" /bin/bash
           sleep 10
           screencapture -x "$RUNNER_TEMP/keychain.png"
-          pgrep -fl Contents/MacOS/DJ_Bus_Drive_Recorder
+          pgrep -fl Contents/MacOS/DBR
           security delete-generic-password -s DJ_Bus_Drive_Recorder -a main >/dev/null
           grep -q 기록 "$dir/시험기록.xlsx"
           ls -lA "$dir"
@@ -92,13 +92,13 @@ jobs:
       - name: 실패하면 원인 보기
         if: failure()
         run: |
-          app="$HOME/대진여객 운행기록/대진여객 운행기록.app"
-          ps -axo pid,command | grep '[D]J_Bus' || echo "켜져 있지 않음"
-          pgrep -fl "$app/Contents/MacOS/" || echo "한글 경로로는 못 찾음"
-          for f in "$HOME"/Library/Logs/DiagnosticReports/DJ_Bus*; do
+          app="$HOME/DBR/DBR.app"
+          ps -axo pid,command | grep '[M]acOS/DBR' || echo "켜져 있지 않음"
+          pgrep -fl "$app/Contents/MacOS/" || echo "전체 경로로는 못 찾음"
+          for f in "$HOME"/Library/Logs/DiagnosticReports/DBR*; do
             [ -f "$f" ] && head -c 6000 "$f"
           done
-          RUST_BACKTRACE=1 "$app/Contents/MacOS/DJ_Bus_Drive_Recorder" &
+          RUST_BACKTRACE=1 "$app/Contents/MacOS/DBR" &
           pid=$!
           sleep 10
           kill "$pid" || wait "$pid" || echo "직접 실행 종료 코드 $?"

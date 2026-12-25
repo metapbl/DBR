@@ -1,7 +1,7 @@
 #!/bin/bash
 # 대진여객 버스 운행기록 수집 프로그램 — macOS 설치 (D110)
 #
-# 터미널에 한 줄을 붙여넣으면 이 Mac에서 직접 빌드해 홈 폴더의 "대진여객 운행기록"에 앱을 둔다:
+# 터미널에 한 줄을 붙여넣으면 이 Mac에서 직접 빌드해 홈 폴더의 "DBR"에 앱을 둔다:
 #   curl -fsSL https://raw.githubusercontent.com/metapbl/DBR/main/install_mac.sh | bash
 #
 # - 관리자 암호를 쓰지 않는다. Rust는 임시 폴더에 받아 쓰고 끝나면 지운다.
@@ -13,9 +13,9 @@
 set -u
 
 REF="${DBR_REF:-v2.0-beta}"
-DEST="${HOME}/대진여객 운행기록"
-APP="${DEST}/대진여객 운행기록.app"
-EXE="DJ_Bus_Drive_Recorder"
+DEST="${HOME}/DBR"
+APP="${DEST}/DBR.app"
+EXE="DBR"
 NEW="${DEST}/.설치중.app"
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 WORK=""
@@ -28,7 +28,7 @@ fail() {
 }
 
 need_closed() {
-    # 한글이 든 경로로는 켜진 앱을 못 찾아 영문 부분만 쓴다
+    # 사용자 이름에 한글이 있으면 전체 경로로는 켜진 앱을 못 찾아 뒷부분만 쓴다
     if pgrep -f "Contents/MacOS/${EXE}" >/dev/null; then
         fail "프로그램이 켜져 있습니다. 기록을 중지하고 프로그램을 끈 뒤 같은 줄을 다시 붙여넣으세요."
     fi
@@ -55,7 +55,7 @@ make_app() {
     local version
     version="$(sed -n 's/^version = "\([0-9.]*\).*/\1/p' crates/dbr/Cargo.toml | head -n 1)"
     mkdir -p "$1/Contents/MacOS" "$1/Contents/Resources" &&
-        cp "${WORK}/target/release/dbr" "$1/Contents/MacOS/${EXE}" &&
+        cp "${WORK}/target/release/DBR" "$1/Contents/MacOS/${EXE}" &&
         cp assets/bus.icns "$1/Contents/Resources/bus.icns" &&
         cat >"$1/Contents/Info.plist" <<PLIST &&
 <?xml version="1.0" encoding="UTF-8"?>
@@ -63,12 +63,12 @@ make_app() {
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>ko</string>
-    <key>CFBundleDisplayName</key><string>대진여객 운행기록</string>
+    <key>CFBundleDisplayName</key><string>DBR</string>
     <key>CFBundleExecutable</key><string>${EXE}</string>
     <key>CFBundleIconFile</key><string>bus.icns</string>
-    <key>CFBundleIdentifier</key><string>com.metapbl.djbusdriverecorder</string>
+    <key>CFBundleIdentifier</key><string>com.metapbl.dbr</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-    <key>CFBundleName</key><string>대진여객 운행기록</string>
+    <key>CFBundleName</key><string>DBR</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>${version}</string>
     <key>CFBundleVersion</key><string>${version}</string>
@@ -138,9 +138,9 @@ main() {
     say "앱을 설치합니다. (4/4)"
     mkdir -p "${DEST}" && replace_app || fail "앱을 ${DEST} 폴더에 두지 못했습니다. 남은 저장 공간을 확인하세요."
 
-    say "설치가 끝났습니다. 홈 폴더의 \"대진여객 운행기록\"에 있습니다."
+    say "설치가 끝났습니다. 홈 폴더의 \"DBR\"에 있습니다."
     echo "  기록 엑셀과 로그도 이 폴더에 생깁니다."
-    echo "  더블클릭으로 열리지 않으면 터미널에 killall Finder 를 넣고 다시 열어 보세요."
+    echo "  더블클릭으로 열리지 않으면 잠시 뒤 다시 열어 보세요. 계속 안 되면 Mac을 다시 시작해 보세요."
     open "${APP}" || echo "  앱을 열지 못했습니다. 폴더에서 직접 열어 주세요."
 }
 

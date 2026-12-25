@@ -407,7 +407,7 @@ impl App {
             Client::new(BASE_URL, "", "", TIMEOUT),
             Settings {
                 dir,
-                program: format!("DJ_Bus_Drive_Recorder v{}", env!("CARGO_PKG_VERSION")),
+                program: format!("DBR v{}", env!("CARGO_PKG_VERSION")),
                 interval: config.refresh_interval,
                 source_sheet: config.source_sheet,
                 rules: config.rules.iter().cloned().collect::<HashMap<_, _>>(),
@@ -1029,7 +1029,7 @@ impl App {
         match keepawake::Builder::default()
             .idle(true)
             .reason("버스 운행 기록 중")
-            .app_name("DJ_Bus_Drive_Recorder")
+            .app_name("DBR")
             .app_reverse_domain("kr.daejin.bus-recorder")
             .create()
         {

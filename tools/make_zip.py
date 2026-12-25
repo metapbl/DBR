@@ -13,19 +13,19 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-EXE = ROOT / "target/release/dbr.exe"
+EXE = ROOT / "target/release/DBR.exe"
 LICENSES = ROOT / "licenses"
-TOP = "대진여객 운행기록"
-GUIDE = """대진여객 버스 운행기록 수집 프로그램 v{version}
+TOP = "DBR"
+GUIDE = """DBR v{version} — 대진여객 버스 운행기록 수집 프로그램
 
 1. 이 폴더를 통째로 원하는 곳(예: 문서 폴더)에 옮깁니다.
-2. DJ_Bus_Drive_Recorder.exe를 실행합니다.
+2. DBR.exe를 실행합니다.
    "Windows의 PC 보호" 창이 뜨면 [추가 정보] → [실행]을 누릅니다.
 3. 처음에는 [설정] → [인증키 입력]에서 공공데이터포털 인증키를 넣습니다.
 4. 노선을 체크하고 [기록] → [기록 시작]을 누릅니다.
 
 기록 엑셀과 설정 파일은 이 폴더에 생깁니다.
-새 버전은 프로그램을 끄고 DJ_Bus_Drive_Recorder.exe와 licenses 폴더만 바꾸면 됩니다.
+새 버전은 프로그램을 끄고 DBR.exe와 licenses 폴더만 바꾸면 됩니다.
 
 https://github.com/metapbl/DBR
 """
@@ -72,7 +72,7 @@ def main() -> None:
     dest.parent.mkdir(exist_ok=True)
     temp = dest.with_suffix(".tmp")
     with zipfile.ZipFile(temp, "w", zipfile.ZIP_DEFLATED) as z:
-        z.write(EXE, f"{TOP}/DJ_Bus_Drive_Recorder.exe")
+        z.write(EXE, f"{TOP}/DBR.exe")
         z.writestr(f"{TOP}/사용 방법.txt", GUIDE.format(version=version).replace("\n", "\r\n").encode("utf-8-sig"))
         for p in sorted(LICENSES.rglob("*.txt")):
             z.write(p, f"{TOP}/licenses/{p.relative_to(LICENSES).as_posix()}")

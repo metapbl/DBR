@@ -45,10 +45,10 @@ python tools\measure_window.py "dist\DJ_Bus_Drive_Recorder_v1_61.exe" "v1.61" 12
 - 부팅 뒤 첫 실행(콜드 스타트)은 사용자 관찰로 "굉장히 길다". 숫자는 미측정. onefile exe가 실행마다 약 79MB를 임시 폴더에 풀고, 첫 실행 때는 디스크 캐시가 비어 있고 백신 검사도 겹치기 때문으로 추정
 
 ## Rust판 측정 (계획 2 작업 12)
-같은 스크립트를 쓴다. 창 제목 일부는 `v2.0`, 실행 파일은 release 빌드(`target\release\dbr.exe`) 또는 배포 폴더의 `dbr.exe`. 실행 파일 경로는 절대 경로로 준다.
+같은 스크립트를 쓴다. 창 제목 일부는 `v2.0`, 실행 파일은 release 빌드(`target\release\DBR.exe`) 또는 배포 폴더의 `DBR.exe`. 실행 파일 경로는 절대 경로로 준다.
 
 ```powershell
-$env:DBR_DIAG = "1"; python tools\measure_window.py "$PWD\target\release\dbr.exe" "v2.0" 120
+$env:DBR_DIAG = "1"; python tools\measure_window.py "$PWD\target\release\DBR.exe" "v2.0" 120
 ```
 
 - 환경 변수 `DBR_DIAG`가 있으면 프로그램 로그에 `[진단]` 줄이 찍힌다: `첫 화면: 실행부터 Nms`(main 시작부터 첫 화면), `노선목록 준비: 실행부터 Nms`(첫 `노선 초기화 완료`), `화면 한 장 Nms — 100ms 초과 N회`(eframe가 잰 직전 화면의 ui+그리기 시간)
