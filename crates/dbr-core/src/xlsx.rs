@@ -1430,8 +1430,8 @@ fn write_merged(
     Ok(())
 }
 
-/// 출처 시트의 두 열 (원본 【6-40】).
-fn source_rows(src: &Source) -> [(String, String); 22] {
+/// 출처 시트의 두 열 (원본 【6-40】). 데이터셋은 실제로 부르는 두 서비스만 (D142)
+fn source_rows(src: &Source) -> [(String, String); 18] {
     let target = format!(
         "대진여객 선택 노선 {}개 ({})",
         src.routes.len(),
@@ -1451,10 +1451,6 @@ fn source_rows(src: &Source) -> [(String, String); 22] {
             "서울특별시_버스위치정보조회 서비스 (15000332)",
         ),
         ("", "https://www.data.go.kr/data/15000332/openapi.do"),
-        ("", "서울특별시_버스도착정보조회 서비스 (15000314)"),
-        ("", "https://www.data.go.kr/data/15000314/openapi.do"),
-        ("", "서울특별시_정류소정보조회 서비스 (15000303)"),
-        ("", "https://www.data.go.kr/data/15000303/openapi.do"),
         ("", "서울특별시_노선정보조회 서비스 (15000193)"),
         ("", "https://www.data.go.kr/data/15000193/openapi.do"),
         ("", ""),
