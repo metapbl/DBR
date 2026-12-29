@@ -237,6 +237,89 @@ macOS 26 이상에서 써 보셨다면 [Issues](https://github.com/metapbl/DBR/i
 
 파이썬으로 만든 이전 판의 소스는 [v1.61 태그](https://github.com/metapbl/DBR/tree/v1.61)에 있습니다.
 
+## 작동 원리
+
+코드를 고쳐 쓰려는 분을 위한 설명입니다. 프로그램은 갱신주기마다 노선별로 버스 위치를 두 번 물어, 버스가 마지막으로 지난 정류소(`lastStnId`)를 노선의 정류소 목록과 견줍니다.
+
+| 판정 | 호출 명령 | 기준 |
+|---|---|---|
+| 출발 | `getBusPosByRtid` | 새 바퀴의 버스를 처음 본 정류소에서 `운행시작`. 한 바퀴에 한 번만 적고, 첫 정류소가 아니면 `· 3번째 정류소`처럼 순번을 붙입니다. |
+| 도착 | `getBusPosByRouteSt` | 출발한 버스의 `lastStnId`가 마지막 정류소이면 `운행종료`. |
+
+- **적는 시각:** 응답의 `dataTm`입니다. 이 PC의 시계가 아닙니다.
+- **새 바퀴:** 도착한 버스가 다시 앞쪽 정류소에 나타나거나, 노선 한 바퀴 시간보다 오래 보이지 않다가 나타나면 새 바퀴로 봅니다. 정류소 한두 개가 뒤로 가는 것은 위치 오차로 봅니다.
+- **기록을 시작할 때:** 이미 첫 정류소를 지난 버스는 출발 시각을 알 수 없어 출발을 적지 않습니다.
+- **도착을 받지 못한 버스:** 마지막으로 확인된 정류소와 시각을 `누락 관찰` 탭에 적습니다.
+
+판정 코드는 [judge.rs](crates/dbr-core/src/judge.rs)에 있습니다. 아래는 2026년 3월 26일에 받은 실제 응답이며, 차량번호와 차량 ID의 뒤 두 자리는 가렸습니다.
+
+<details>
+<summary><b>출발 판정 응답 예시</b> (9401번)</summary>
+
+`busRouteId=100100389`는 9401번의 노선 ID입니다. 이 버스는 첫 정류소를 지났으므로 운행시작입니다.
+
+```text
+http://ws.bus.go.kr/api/rest/buspos/getBusPosByRtid?ServiceKey=[인증키]&busRouteId=100100389
+
+<itemList>
+    <busType>0</busType>                    (차량유형. 0 일반, 1 저상, 2 굴절)
+    <congetion>41</congetion>               (혼잡도. 3 여유, 4 보통, 5 혼잡. 광역버스는 잔여 좌석 수)
+    <dataTm>20260326103621</dataTm>         (서울시가 데이터를 제공한 시각)
+    <fullSectDist>1.011</fullSectDist>      (정류소 사이의 거리 km)
+    <gpsX>127.108866</gpsX>                 (경도)
+    <gpsY>37.340015</gpsY>                  (위도)
+    <isFullFlag>0</isFullFlag>              (만차 여부. 1 만차)
+    <islastyn>0</islastyn>                  (막차 여부. 1 막차)
+    <isrunyn>1</isrunyn>                    (운행 여부. 0 운행종료, 1 운행)
+    <lastStTm>8756</lastStTm>               (종점 도착까지 예상 시간, 초)
+    <lastStnId>206000498</lastStnId>        (마지막으로 지난 정류소 ID. 구미동차고지앞 07476)
+    <nextStId>206000245</nextStId>          (다음 정류소 ID. 성우스타우스 47167)
+    <nextStTm>1062</nextStTm>               (다음 정류소까지 예상 시간, 초)
+    <plainNo>서울74사21xx</plainNo>          (차량번호)
+    <posX>209645.78913126272</posX>         (X좌표 GRS80)
+    <posY>426761.506289626</posY>           (Y좌표 GRS80)
+    <rtDist>72.36</rtDist>                  (노선 거리 km)
+    <sectDist>0.667</sectDist>              (이전 정류소에서 이동한 거리 km)
+    <sectOrd>1</sectOrd>                    (구간 순번)
+    <sectionId>206900793</sectionId>        (구간 ID)
+    <stopFlag>0</stopFlag>                  (정류소 도착 여부. 0 운행 중, 1 도착)
+    <trnstnid>101000005</trnstnid>          (회차지 정류소 ID)
+    <vehId>1070174xx</vehId>                (차량 ID)
+</itemList>
+```
+
+</details>
+
+<details>
+<summary><b>도착 판정 응답 예시</b> (143번)</summary>
+
+`busRouteId=100100022`는 143번의 노선 ID이고, `startOrd`와 `endOrd`는 조회할 첫 정류소와 마지막 정류소의 순번입니다. 이 버스는 마지막인 113번째 정류소에 있으므로 운행종료입니다.
+
+```text
+http://ws.bus.go.kr/api/rest/buspos/getBusPosByRouteSt?ServiceKey=[인증키]&busRouteId=100100022&startOrd=1&endOrd=113
+
+<itemList>
+    <busType>1</busType>                    (차량유형. 0 일반, 1 저상, 2 굴절)
+    <congetion>0</congetion>                (혼잡도. 0 없음)
+    <dataTm>20260326102405</dataTm>         (서울시가 데이터를 제공한 시각)
+    <isFullFlag>0</isFullFlag>              (만차 여부. 1 만차)
+    <lastStnId>107000246</lastStnId>        (마지막으로 지난 정류소 ID. 대진여객차고지 08344)
+    <plainNo>서울74사33xx</plainNo>          (차량번호)
+    <posX>200070.35528265714</posX>         (X좌표 GRS80)
+    <posY>457570.75495593995</posY>         (Y좌표 GRS80)
+    <routeId>100100022</routeId>            (노선 ID)
+    <sectDist>342</sectDist>                (이전 정류소에서 이동한 거리 m)
+    <sectOrd>113</sectOrd>                  (구간 순번)
+    <sectionId>107702001</sectionId>        (구간 ID)
+    <stopFlag>0</stopFlag>                  (정류소 도착 여부. 0 운행 중, 1 도착)
+    <tmX>127.000797</tmX>                   (경도)
+    <tmY>37.617689</tmY>                    (위도)
+    <vehId>1070121xx</vehId>                (차량 ID)
+</itemList>
+```
+
+</details>
+
 ## 도움과 참여
 
 질문과 오류는 [Issues](https://github.com/metapbl/DBR/issues)에 적어 주세요. 그날의 `_로그.txt`를 함께 올리면 원인을 찾기 쉽습니다. 로그에는 프로그램 폴더의 경로가 들어 있으니, 경로에 이름이 있으면 지우고 올리세요.
