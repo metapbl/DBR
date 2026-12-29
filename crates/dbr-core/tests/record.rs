@@ -57,7 +57,6 @@ fn record(r: [&str; 5]) -> Record {
 
 fn source() -> Source {
     Source {
-        program: "DJ_Bus_Drive_Recorder v1.61".into(),
         routes: ["110A고려대", "143", "1113"].map(str::to_owned).to_vec(),
     }
 }
@@ -118,14 +117,16 @@ fn sheets(path: &Path) -> Sheets {
         .collect()
 }
 
-/// 파이썬판 실시간 파일에서 부르지 않는 서비스 두 개(이름·주소 네 줄)를 뺀 것 (D142)
+/// 파이썬판 실시간 파일에서 부르지 않는 서비스 두 개(이름·주소 네 줄, D142)와 `수집 프로그램` 줄(D146)을 뺀 것
 fn python_live(name: &str) -> Sheets {
     let mut all = sheets(&fixture(name));
     assert_eq!(all[0].0, SOURCE_SHEET);
     let rows = &mut all[0].1;
     let before = rows.len();
-    rows.retain(|r| !r[1].contains("15000314") && !r[1].contains("15000303"));
-    assert_eq!(before - rows.len(), 4);
+    rows.retain(|r| {
+        !r[1].contains("15000314") && !r[1].contains("15000303") && r[0] != "수집 프로그램"
+    });
+    assert_eq!(before - rows.len(), 5);
     all
 }
 
@@ -432,7 +433,8 @@ fn record_rollover_writes_one_day_file() {
     // 데이터셋은 실제로 부르는 두 서비스만 (D142)
     let datasets = info.iter().flatten().filter(|c| c.contains("openapi.do"));
     assert_eq!(datasets.count(), 2);
-    assert!(find(0, "■ 수집 방법") < find(0, "■ 유의사항"));
+    assert!(find(0, "■ 수집 방법") < find(0, "수집 API"));
+    assert!(find(0, "수집 API") < find(0, "■ 유의사항"));
     assert!(
         find(3, "■ 여객자동차운수사업법 판정 (바퀴마다)") < find(3, "■ 근로기준법 판정 (근무마다)")
     );
@@ -529,4 +531,43 @@ fn record_rollover_rename_failure_retries_next_time() {
         1,
         "옮긴 실시간 파일이 남으면 안 된다"
     );
+}
+
+#[test]
+fn moved_departure_is_saved_in_time_order() {
+    let dir = temp_dir("record-moved");
+    let rec_at = |time: &str, car: &str| Record {
+        time: time.into(),
+        kind: "운행시작".into(),
+        stop: "A (01001)".into(),
+        route: "143".into(),
+        car: car.into(),
+    };
+    let mut rec = Recorder::new(&dir, at("2026-12-09 10:00:00"), None);
+    for (t, c) in [("10:00:00", "1"), ("10:05:00", "2"), ("10:30:00", "3")] {
+        rec.push(rec_at(&format!("2026-12-09 {t}"), c));
+    }
+    rec.save(at("2026-12-09 10:30:00")).unwrap();
+    assert!(!rec.unsaved());
+    rec.replace(
+        &rec_at("2026-12-09 10:00:00", "1"),
+        rec_at("2026-12-09 10:25:00", "1"),
+    );
+    assert!(rec.unsaved(), "고친 시각을 다시 저장해야 한다");
+    let want = [
+        rec_at("2026-12-09 10:05:00", "2"),
+        rec_at("2026-12-09 10:25:00", "1"),
+        rec_at("2026-12-09 10:30:00", "3"),
+    ];
+    assert_eq!(rec.records(), want);
+    rec.save(at("2026-12-09 10:31:00")).unwrap();
+    assert!(!rec.unsaved());
+    let (saved, _) = dbr_core::xlsx::read_done(rec.live_path()).unwrap();
+    assert_eq!(saved, want);
+    // 떠나지 않은 출발은 파일에서도 지운다 (D147)
+    rec.remove(&want[1]);
+    assert!(rec.unsaved(), "지운 뒤 다시 저장해야 한다");
+    rec.save(at("2026-12-09 10:32:00")).unwrap();
+    let (saved, _) = dbr_core::xlsx::read_done(rec.live_path()).unwrap();
+    assert_eq!(saved, [want[0].clone(), want[2].clone()]);
 }

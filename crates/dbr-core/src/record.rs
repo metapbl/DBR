@@ -117,6 +117,7 @@ pub struct Recorder {
     records: Vec<Record>,
     /// 도착 누락 관찰 (D093), 기록과 같은 영업일 규칙
     observed: Vec<Record>,
+    /// 파일에 쓴 기록 수. 다시 써야 하면 `usize::MAX`
     saved: usize,
     /// 출처 시트 (옵션을 끄면 `None`, 다음 저장부터 반영)
     pub source: Option<Source>,
@@ -154,6 +155,26 @@ impl Recorder {
 
     pub fn push(&mut self, record: Record) {
         self.records.push(record);
+    }
+
+    /// 이미 넣은 기록 `old`를 더 늦은 `new`로 바꾸고 시각 순서에 맞는 자리로 옮긴다 (D145). 다음 저장 때 파일에도 쓴다.
+    pub fn replace(&mut self, old: &Record, new: Record) {
+        let Some(from) = self.records.iter().rposition(|r| r == old) else {
+            return;
+        };
+        self.records.remove(from);
+        let later = self.records[from..].iter().position(|r| r.time > new.time);
+        let to = later.map_or(self.records.len(), |n| from + n);
+        self.records.insert(to, new);
+        self.saved = usize::MAX;
+    }
+
+    /// 이미 넣은 기록 `old`를 지운다 (D147). 다음 저장 때 파일에도 쓴다.
+    pub fn remove(&mut self, old: &Record) {
+        if let Some(i) = self.records.iter().rposition(|r| r == old) {
+            self.records.remove(i);
+            self.saved = usize::MAX;
+        }
     }
 
     pub fn push_observed(&mut self, record: Record) {

@@ -137,13 +137,17 @@ pub enum Update {
     },
 }
 
-/// 판정이 알린 기록·도착 누락을 기록에 넣는다.
+/// 판정이 알린 기록·도착 누락을 기록에 넣고, 일찍 잡힌 출발은 고치고, 떠나지 않은 출발은 지운다.
 fn keep_records(recorder: &mut Recorder, events: &[Event]) {
     for e in events {
         if let Event::Record { record, .. } = e {
             recorder.push(record.clone());
         } else if let Event::Observed(record) = e {
             recorder.push_observed(record.clone());
+        } else if let Event::DepartureFixed { old, new } = e {
+            recorder.replace(old, new.clone());
+        } else if let Event::DepartureCancelled(record) = e {
+            recorder.remove(record);
         }
     }
 }
@@ -152,8 +156,6 @@ fn keep_records(recorder: &mut Recorder, events: &[Event]) {
 pub struct Settings {
     /// 실시간·완료 파일을 두는 폴더
     pub dir: PathBuf,
-    /// 출처 시트의 "수집 프로그램" 칸
-    pub program: String,
     pub interval: u64,
     pub source_sheet: bool,
     pub rules: RouteRules,
@@ -454,7 +456,6 @@ impl Session {
 
     fn source(&self) -> Option<Source> {
         self.settings.source_sheet.then(|| Source {
-            program: self.settings.program.clone(),
             routes: self.judge.routes().iter().map(|r| r.name.clone()).collect(),
         })
     }

@@ -71,8 +71,6 @@ pub const CRITERIA_SHEET: &str = "판정 기준";
 /// 출처 시트에 넣는 값 (원본 【6-40】 `_write_source_sheet`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
-    /// "수집 프로그램" 칸, 예: `DBR v2.0.0`
-    pub program: String,
     /// 선택 노선 이름들 (표시 순서)
     pub routes: Vec<String>,
 }
@@ -1132,6 +1130,65 @@ fn text_width(s: &str) -> usize {
 /// 합친 칸은 엑셀이 높이를 맞춰 주지 않아 줄 수를 미리 정한다. 글이나 [`INFO_WIDTHS`]를 바꾸면 엑셀에서 잘리지 않는지 본다.
 type Block = (&'static str, u32, &'static str);
 
+/// 출처를 켰을 때 수집 방법 맨 앞: 부르는 API와 수집 판정 (D146). 판정을 바꾸면 함께 고친다
+const METHOD: [Block; 11] = [
+    (
+        "수집 API",
+        1,
+        "getBusPosByRtid : 마지막으로 지난 정류소(lastStnId), 종점까지 남은 시간(lastStTm) → 운행 시작 판정",
+    ),
+    (
+        "",
+        1,
+        "getBusPosByRouteSt : 마지막으로 지난 정류소(lastStnId) → 운행 종료 판정",
+    ),
+    (
+        "",
+        1,
+        "getStaionByRoute : 정류소 순번(seq), ID(station), 이름(stationNm), 번호(arsId) → 첫 정류소와 종점",
+    ),
+    (
+        "",
+        1,
+        "getRouteInfo : 노선 종류(routeType), 길이(length), 첫차(firstBusTm), 막차(lastBusTm)",
+    ),
+    (
+        "",
+        1,
+        "getBusRouteList : 노선 번호(busRouteNm), 노선 ID(busRouteId) → 기록할 노선 찾기",
+    ),
+    (
+        "",
+        1,
+        "차량번호(plainNo)와 시각(dataTm)은 버스 위치를 주는 위의 두 API에서 함께 받습니다.",
+    ),
+    (
+        "운행 시작",
+        2,
+        "getBusPosByRtid API 호출에서 버스의 lastStTm 값이 0보다 큰 것이 바퀴마다 최초로 확인된 때를 운행 시작으로 적습니다. 현장에서 직접 확인한 결과, 차량이 실제로 첫 정류소에 진입한 시점과 일치했습니다.",
+    ),
+    (
+        "시작 시각\n고침",
+        3,
+        "운행 시작으로 적은 뒤 10분 넘게 첫 정류소를 떠나지 않은 버스는, 실제로는 출발하지 않았지만 차고지에서 일찍 잡힌 것으로 보고, 첫 정류소에 마지막으로 잡힌 시각으로 고칩니다.\n그 뒤 2~4번째 정류소에서 처음 잡히면 그 시각으로 고치고, 끝내 떠나지 않은 버스의 운행 시작은 지웁니다.",
+    ),
+    (
+        "운행 종료",
+        1,
+        "운행 중인 버스가 마지막으로 지난 정류소(lastStnId)가 종점이면 적습니다.",
+    ),
+    (
+        "도착 누락",
+        1,
+        "종점 도착을 받지 못한 버스는 마지막으로 확인된 정류소와 시각을 씁니다.",
+    ),
+    (
+        "적는 시각",
+        1,
+        "서울시가 API 응답에 적어 보낸 시각(dataTm)입니다.",
+    ),
+];
+
 /// 출처를 켰을 때 수집 방법에 붙는 칸
 const PLACE: Block = (
     "위치정보",
@@ -1189,8 +1246,8 @@ const CRITERIA: [Block; 19] = [
     ("■ 운행 시작ㆍ운행 종료 판정 방법 및 한계", 1, ""),
     (
         "운행 시작 판정",
-        1,
-        "차량이 첫 정류소에 진입하거나, 차량이 처음 API값에 탐지된 시각(단말기를 켠 시간이 아님)",
+        5,
+        "차량이 첫 정류소에 진입하거나, 차량이 처음 API값에 탐지된 시각(단말기를 켠 시간이 아님)\n차고지에서 운전자가 단말기에 운행 시작을 입력하면, 첫 번째 정류소에 도착하지 않았는데도 첫 번째 정류소에 lastStTm 값이 0인 채로 나타나는 경우가 종종 있습니다. 그래서 lastStTm 값이 0보다 클 때만 운행 시작으로 판정합니다.\n보통 첫 정류소에서 차량이 탐지되면서 운행 시작 판정이 이루어지나, 다른 정류소에서 처음 잡히면 몇 번째 정류소인지 운행 시작 데이터에 함께 표기합니다.",
     ),
     (
         "운행 종료 판정",
@@ -1295,13 +1352,10 @@ fn write_criteria_sheet(
     source: Option<&Source>,
     routes: Vec<String>,
 ) -> Result<(), rust_xlsxwriter::XlsxError> {
+    let own = |&(a, n, b): &Block| (a.to_owned(), n, b.to_owned());
     let mut left: Vec<(String, u32, String)> = Vec::new();
-    if let Some(src) = source {
-        let src = Source {
-            program: src.program.clone(),
-            routes,
-        };
-        let rows = source_rows(&src).into_iter();
+    if source.is_some() {
+        let rows = source_rows(&Source { routes }).into_iter();
         for (label, text) in rows.take_while(|(a, _)| a != "■ 유의사항") {
             match left.last_mut() {
                 // 아래 줄에 따로 있는 주소는 글 옆으로
@@ -1309,6 +1363,10 @@ fn write_criteria_sheet(
                     *above = format!("{above}  {text}");
                 }
                 _ if label.is_empty() && text.is_empty() => {}
+                _ if label == "■ 수집 방법" => {
+                    left.push((label, 1, text));
+                    left.extend(METHOD.iter().map(own));
+                }
                 _ if label == "수집 대상" => {
                     let text = text.replace("선택 노선", "기록 노선");
                     // 노선이 많으면 줄이 는다: 한 줄에 반각 90자쯤 (열 폭 95문자)
@@ -1319,7 +1377,6 @@ fn write_criteria_sheet(
             }
         }
     }
-    let own = |&(a, n, b): &Block| (a.to_owned(), n, b.to_owned());
     left.extend(source.map(|_| own(&PLACE)));
     left.extend(NOTES.iter().map(own));
     let right: Vec<_> = CRITERIA.iter().map(own).collect();
@@ -1431,7 +1488,7 @@ fn write_merged(
 }
 
 /// 출처 시트의 두 열 (원본 【6-40】). 데이터셋은 실제로 부르는 두 서비스만 (D142)
-fn source_rows(src: &Source) -> [(String, String); 18] {
+fn source_rows(src: &Source) -> [(String, String); 17] {
     let target = format!(
         "대진여객 선택 노선 {}개 ({})",
         src.routes.len(),
@@ -1455,7 +1512,6 @@ fn source_rows(src: &Source) -> [(String, String); 18] {
         ("", "https://www.data.go.kr/data/15000193/openapi.do"),
         ("", ""),
         ("■ 수집 방법", ""),
-        ("수집 프로그램", src.program.as_str()),
         ("수집 대상", target.as_str()),
         ("소스 코드", "https://github.com/metapbl/DBR"),
         ("", ""),
