@@ -10,7 +10,10 @@
 
 ### 대진여객 버스의 출발·도착 시각을 자동 기록해 운행시간과 휴식시간을 엑셀로 정리하는 프로그램
 
-**내려받기:** Windows 11 [DBR_2.0.zip](https://github.com/metapbl/DBR/releases/download/v2.0-beta.2/DBR_2.0.zip) · [macOS는 명령 한 줄로 설치](#macos)
+| 내려받기 | |
+|---|---|
+| Windows 11 | [DBR_2.0.zip](https://github.com/metapbl/DBR/releases/download/v2.0-beta.2/DBR_2.0.zip) |
+| macOS 14 이상 | [설치 방법](#macos) |
 
 서울시 공공데이터로 노선 버스를 하루 종일 지켜보고, 운행이 끝나면 차량별로 정리한 엑셀 파일을 만듭니다. 법으로 정한 휴식시간이 지켜지는지 직접 확인할 수 있게 만들었습니다.
 
