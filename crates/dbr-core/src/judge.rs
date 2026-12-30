@@ -100,6 +100,9 @@ pub struct Route {
     pub rtype: String,
     /// 노선 길이 (`length` 글자 그대로)
     pub length: String,
+    /// 기점·종점 이름 (`stStationNm`·`edStationNm`, 지도 머리 줄). 종점은 돌아 나오는 곳이라 마지막 정류소와 다를 수 있다
+    pub start: String,
+    pub end: String,
     /// 운수사 (`corpNm`, 없으면 대진여객)
     pub corp: String,
     /// 정류소 수, 목록을 못 받으면 100 (도착 조회 구간 끝)
@@ -301,6 +304,7 @@ impl Judge {
         }
         stations.sort_by_key(|s| s.seq);
         let (mut first_bus, mut last_bus) = (None, None);
+        let (mut start, mut end) = (String::new(), String::new());
         let (mut corp, mut rtype, mut length) =
             (CORP_NAME.to_owned(), "3".to_owned(), String::new());
         if let Reply::Items(info) = self.fetch(api, Endpoint::Rinf, &[("busRouteId", id)]) {
@@ -318,6 +322,9 @@ impl Judge {
                 .filter(|t| !t.is_empty())
                 .unwrap_or(rtype);
             length = first_text(&info, "length").unwrap_or_default();
+            let name = |tag| first_text(&info, tag).map(|s| s.trim().to_owned());
+            start = name("stStationNm").unwrap_or_default();
+            end = name("edStationNm").unwrap_or_default();
         }
         if stations.is_empty() {
             self.events.push(Event::NoStations {
@@ -341,6 +348,8 @@ impl Judge {
             id: id.to_owned(),
             rtype,
             length,
+            start,
+            end,
             corp,
             stop_count: if n == 0 { 100 } else { n },
             first: named(at(Some(0))),
