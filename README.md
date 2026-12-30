@@ -267,8 +267,7 @@ macOS 26 이상에서 써 보셨다면 [Issues](https://github.com/metapbl/DBR/i
 
 판정 코드는 [judge.rs](crates/dbr-core/src/judge.rs)에 있습니다. 아래는 2026년 3월 26일에 받은 실제 응답이며, 차량번호와 차량 ID의 뒤 두 자리는 가렸습니다.
 
-<details>
-<summary><b>출발 판정 응답 예시</b> (9401번)</summary>
+### 출발 판정 응답 예시 (9401번)
 
 `busRouteId=100100389`는 9401번의 노선 ID입니다. 이 버스는 첫 정류소를 지났으므로 운행시작입니다.
 
@@ -302,10 +301,7 @@ http://ws.bus.go.kr/api/rest/buspos/getBusPosByRtid?ServiceKey=[인증키]&busRo
 </itemList>
 ```
 
-</details>
-
-<details>
-<summary><b>도착 판정 응답 예시</b> (143번)</summary>
+### 도착 판정 응답 예시 (143번)
 
 `busRouteId=100100022`는 143번의 노선 ID이고, `startOrd`와 `endOrd`는 조회할 첫 정류소와 마지막 정류소의 순번입니다. 이 버스는 마지막인 113번째 정류소에 있으므로 운행종료입니다.
 
@@ -331,8 +327,6 @@ http://ws.bus.go.kr/api/rest/buspos/getBusPosByRouteSt?ServiceKey=[인증키]&bu
     <vehId>1070121xx</vehId>                (차량 ID)
 </itemList>
 ```
-
-</details>
 
 ## 도움과 참여
 
