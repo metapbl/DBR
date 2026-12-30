@@ -3726,8 +3726,8 @@ SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-  - dbr 2.0.0-beta.1
-  - dbr-core 2.0.0-beta.1
+  - dbr 2.0.0-beta.2
+  - dbr-core 2.0.0-beta.2
   - accesskit 0.25.2 (https://github.com/AccessKit/accesskit) — The AccessKit contributors
   - accesskit_consumer 0.39.3 (https://github.com/AccessKit/accesskit) — The AccessKit contributors
   - accesskit_windows 0.35.3 (https://github.com/AccessKit/accesskit) — The AccessKit contributors

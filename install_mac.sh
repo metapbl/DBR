@@ -12,7 +12,7 @@
 
 set -u
 
-REF="${DBR_REF:-v2.0-beta}"
+REF="${DBR_REF:-v2.0-beta.2}"
 DEST="${HOME}/DBR"
 APP="${DEST}/DBR.app"
 EXE="DBR"

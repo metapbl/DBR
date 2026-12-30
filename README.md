@@ -1,7 +1,7 @@
 # DBR
 
 <p align="center">
-  <a href="https://github.com/metapbl/DBR/releases"><img alt="버전: v2.0-beta" src="https://img.shields.io/badge/version-v2.0--beta-orange?style=flat-square"></a>
+  <a href="https://github.com/metapbl/DBR/releases"><img alt="버전: v2.0-beta.2" src="https://img.shields.io/badge/version-v2.0--beta.2-orange?style=flat-square"></a>
   <a href="LICENSE"><img alt="라이선스: MIT" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square"></a>
   <a href="https://www.rust-lang.org"><img alt="언어: Rust" src="https://img.shields.io/badge/Rust-1.100-B7410E?style=flat-square&logo=rust"></a>
   <a href="#windows"><img alt="Windows 11" src="https://img.shields.io/badge/Windows-11-0078D4?style=flat-square"></a>
@@ -9,6 +9,8 @@
 </p>
 
 ### 대진여객 버스의 출발·도착 시각을 자동 기록해 운행시간과 휴식시간을 엑셀로 정리하는 프로그램
+
+**내려받기:** Windows 11 [DBR_2.0.zip](https://github.com/metapbl/DBR/releases/download/v2.0-beta.2/DBR_2.0.zip) · [macOS는 명령 한 줄로 설치](#macos)
 
 서울시 공공데이터로 노선 버스를 하루 종일 지켜보고, 운행이 끝나면 차량별로 정리한 엑셀 파일을 만듭니다. 법으로 정한 휴식시간이 지켜지는지 직접 확인할 수 있게 만들었습니다.
 
@@ -44,7 +46,7 @@
 
 ### Windows
 
-1. [배포 페이지](https://github.com/metapbl/DBR/releases)에서 가장 최근 판의 `DBR_v…_windows.zip`을 받습니다.
+1. [DBR_2.0.zip](https://github.com/metapbl/DBR/releases/download/v2.0-beta.2/DBR_2.0.zip)을 받습니다. 이전 판은 [배포 페이지](https://github.com/metapbl/DBR/releases)에 있습니다.
 2. 받은 파일을 마우스 오른쪽 단추로 눌러 [압축 풀기]를 합니다.
 3. `DBR` 폴더를 문서 폴더처럼 원하는 곳으로 옮깁니다. 기록 엑셀이 이 폴더에 생깁니다.
 4. `DBR.exe`를 실행합니다. "Windows의 PC 보호" 창이 뜨면 [추가 정보] → [실행]을 누릅니다.
@@ -145,7 +147,7 @@
 |---|---|
 | `대진여객운행기록_날짜_완료.xlsx` | 하루 기록과 노선별 분석 |
 | `대진여객운행기록_날짜_시각.xlsx` | 기록 중인 파일. `_완료` 파일이 만들어지면 없어집니다 |
-| `대진여객운행기록_날짜_로그.txt` | 프로그램이 한 일과 경고 |
+| `대진여객운행기록_날짜_로그.txt` | 프로그램이 한 일과 경고. [설정] → [로그 파일 저장]을 켰을 때만 생깁니다 |
 
 `_완료` 파일의 `수집 출처 및 판정 기준` 탭에는 아래와 같은 내용이 들어 있습니다.
 
@@ -228,7 +230,7 @@
 
 ## 현재 상태
 
-시험판(v2.0-beta)입니다. 화면과 엑셀 모양은 바뀔 수 있습니다.
+시험판(v2.0-beta.2)입니다. 화면과 엑셀 모양은 바뀔 수 있습니다.
 
 | 환경 | 확인한 것 |
 |---|---|
@@ -326,7 +328,7 @@ http://ws.bus.go.kr/api/rest/buspos/getBusPosByRouteSt?ServiceKey=[인증키]&bu
 
 ## 도움과 참여
 
-질문과 오류는 [Issues](https://github.com/metapbl/DBR/issues)에 적어 주세요. 그날의 `_로그.txt`를 함께 올리면 원인을 찾기 쉽습니다. 로그에는 프로그램 폴더의 경로가 들어 있으니, 경로에 이름이 있으면 지우고 올리세요.
+질문과 오류는 [Issues](https://github.com/metapbl/DBR/issues)에 적어 주세요. [설정] → [로그 파일 저장]을 켜고 같은 일이 다시 생겼을 때의 `_로그.txt`를 함께 올리면 원인을 찾기 쉽습니다. 로그에는 프로그램 폴더의 경로가 들어 있으니, 경로에 이름이 있으면 지우고 올리세요.
 
 코드를 고쳐 보내실 때는 먼저 Issues에서 의논해 주세요. 보내기 전에 아래 세 가지가 통과해야 합니다.
 
