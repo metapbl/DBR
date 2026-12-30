@@ -46,7 +46,7 @@ fn config_load_new_keys() {
     assert_eq!(load("syntax").theme, Theme::Light);
     assert_eq!(load("example").theme, Theme::System);
     assert!(!load("values").log_file);
-    assert!(load("crlf").log_file, "없으면 켜짐");
+    assert!(!load("crlf").log_file, "없으면 꺼짐");
 }
 
 #[test]
