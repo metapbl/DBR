@@ -22,7 +22,7 @@ from make_live_golden import load
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "crates", "dbr-core", "tests", "fixtures", "config")
 
-with open(os.path.join(ROOT, "DJ_Bus_Config.example.ini"), "rb") as f:
+with open(os.path.join(ROOT, "dbr.example.ini"), "rb") as f:
     EXAMPLE = f.read()
 
 CASES = {

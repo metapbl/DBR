@@ -26,7 +26,10 @@
       "Read(*.key)",
       "Read(DJ_Bus_Config.ini)",
       "Read(**/DJ_Bus_Config.ini)",
-      "Edit(DJ_Bus_Config.ini)"
+      "Edit(DJ_Bus_Config.ini)",
+      "Read(dbr.ini)",
+      "Read(**/dbr.ini)",
+      "Edit(dbr.ini)"
     ]
   },
   "hooks": {

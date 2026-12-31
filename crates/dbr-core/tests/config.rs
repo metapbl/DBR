@@ -55,7 +55,7 @@ fn config_save_matches_python() {
     let changes = &golden["changes"];
     let dir = temp_dir("config-save");
     for name in ["values", "syntax"] {
-        let path = dir.join("DJ_Bus_Config.ini");
+        let path = dir.join("dbr.ini");
         fs::copy(Path::new(CASES).join(format!("{name}.ini")), &path).unwrap();
         let mut c = Config::load(&path);
         c.refresh_interval = changes["refresh_interval"].as_u64().unwrap();
@@ -90,13 +90,13 @@ fn config_save_matches_python() {
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(names, ["DJ_Bus_Config.ini"], "임시 파일이 남지 않음");
+        assert_eq!(names, ["dbr.ini"], "임시 파일이 남지 않음");
     }
 }
 
 #[test]
 fn config_save_new_file_round_trip() {
-    let path = temp_dir("config-new").join("DJ_Bus_Config.ini");
+    let path = temp_dir("config-new").join("dbr.ini");
     let c = Config {
         autostart: true,
         source_sheet: false,
@@ -117,7 +117,7 @@ fn config_save_new_file_round_trip() {
 #[test]
 fn config_save_keeps_unreadable_file() {
     let dir = temp_dir("config-bad");
-    let path = dir.join("DJ_Bus_Config.ini");
+    let path = dir.join("dbr.ini");
     let before = fs::read(Path::new(CASES).join("dup_key.ini")).unwrap();
     fs::write(&path, &before).unwrap();
     assert!(matches!(

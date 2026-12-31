@@ -9,7 +9,7 @@
 - `assets/` — 실행 파일에 넣는 아이콘·이미지(include_bytes!)와 원본 디자인 파일
 - `docs/images/` — README용 캡처·GIF (실행 파일에 안 들어감)
 - `DJ_Bus_Drive_Recorder_v1_60.py` — 파이썬 원본, 동작의 기준. 주석의 【번호】로 위치를 찾는다
-- `DJ_Bus_Config.example.ini` — 설정 파일 형식 (실제 ini는 읽지 않는다)
+- `dbr.example.ini` — 설정 파일 형식 (실제 ini는 읽지 않는다)
 
 ## 명령
 - 전체 테스트: `cargo test --workspace` (작업마다, 기준 120초)
@@ -52,7 +52,7 @@
 - 커밋은 작업당 1개, 한국어 한 줄, main에서. 커밋·푸시 전에 묻는다. 파이썬 마지막판은 v1.61 태그. (D053)
 - 새 결정은 DECISIONS에, 반복된 실수의 원인은 REFERENCE 함정 기록에.
 - PRD가 `Status: changing`이면 docs/ 밖을 고치지 않는다.
-- 비밀 파일을 읽지 않는다: `.env`, `.env.*`(`.env.example` 제외), `*.pem`, `*.key`, `DJ_Bus_Config.ini`.
+- 비밀 파일을 읽지 않는다: `.env`, `.env.*`(`.env.example` 제외), `*.pem`, `*.key`, `dbr.ini`(옛 이름 `DJ_Bus_Config.ini`).
 
 ## 압축 때 남길 것
 - 진행 중인 계획 파일 경로, 고친 파일 목록, 점검 명령.

@@ -21,7 +21,7 @@ Status: approved (2026-12-09) | Level: basic | Updated: 2026-12-09
 | 데이터 | 등급 | 저장 위치 | 저장 보호 | 전송 | 로그·화면 | 보관 |
 |---|---|---|---|---|---|---|
 | API 인증키(메인·보조) | 자격증명 | OS 보관소(Windows 자격 증명 관리자, macOS 키체인) [U] (D032) | OS 보관소 암호화 | https 가능 시 TLS, 아니면 http 쿼리 문자열(서울시 API 방식상 URL에 실림) [U] (D033) | 로그·화면·파일에 평문 금지, 입력창에만 표시 [U] (D014) | 사용자가 바꾸거나 지울 때까지 |
-| 설정(ini: 노선 선택·운행 횟수·옵션·갱신 주기) | 내부 | 실행 파일 폴더 DJ_Bus_Config.ini | 없음 | - | 제한 없음 | 사용자 삭제 시까지 |
+| 설정(ini: 노선 선택·운행 횟수·옵션·갱신 주기) | 내부 | 실행 파일 폴더 `dbr.ini`(옛 이름 `DJ_Bus_Config.ini`) | 없음 | - | 제한 없음 | 사용자 삭제 시까지 |
 | 운행 기록 엑셀(실시간·_완료·~저장중_·~완료전환_ 임시) | 공개(공공데이터 가공, 차량번호 포함) | 실행 파일 폴더 | 없음 | - | 제한 없음 | 사용자 관리, 임시 파일은 끝나면 삭제 |
 | 화면 기록 표·로그(차량번호 포함) | 공개 | 메모리 | - | - | 인증키 금지 | 종료 시 사라짐 |
 | 로그 파일(`_로그.txt`, 화면 로그와 같은 줄과 `[관찰]` 줄, D114·D160) | 공개 | 실행 파일 폴더 | 없음 | - | 인증키 금지 | 사용자 관리 |
@@ -50,6 +50,6 @@ Status: approved (2026-12-09) | Level: basic | Updated: 2026-12-09
 - 절차: metarche security.md §7 기본 절차를 따른다. 인증키 노출이 의심되면 사용자에게 재발급을 안내한다. [AI]
 
 ## 10. 에이전트 적용
-- 거부 규칙: `.claude/settings.json` permissions.deny — `.env`, `.env.*`(`.env.example` 제외), `*.pem`, `*.key`, `DJ_Bus_Config.ini` 읽기, `DJ_Bus_Config.ini` 고치기. AGENTS.md 비밀 파일 규칙도 같음. 한계: `grep -r`·스크립트를 통한 간접 읽기는 못 막는다 (security.md §8)
+- 거부 규칙: `.claude/settings.json` permissions.deny — `.env`, `.env.*`(`.env.example` 제외), `*.pem`, `*.key`, `dbr.ini`·`DJ_Bus_Config.ini` 읽기와 고치기. AGENTS.md 비밀 파일 규칙도 같음. 한계: `grep -r`·스크립트를 통한 간접 읽기는 못 막는다 (security.md §8)
 - security-guidance 플러그인: 쓰지 않음. 보안 관련 커밋 전에 `/security-review` [U] (6단계 분류 승인)
 - 파일별 보안 검사: 없음(기본 등급). 의존성은 `cargo audit` (D034)
